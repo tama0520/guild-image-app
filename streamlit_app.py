@@ -4987,12 +4987,17 @@ def _wp_section_body() -> None:
         return
     for _e in _res["errors"]:
         st.error(f"❌ {_e}（取得できた分の作業だけを表示しています）")
-    for _w in _res["warnings"]:
-        st.warning(f"⚠️ {_w}" + ("" if "表示していません" in _w else "（このセルの作業は表示していません）"))
+
+    def _wp_show_warnings():
+        # 担当色の警告一覧は担当別の一覧の下に出す（スマホで一覧が先に見えるように・内容と順は従来どおり）
+        for _w in _res["warnings"]:
+            st.warning(f"⚠️ {_w}" + ("" if "表示していません" in _w else "（このセルの作業は表示していません）"))
+
     _tasks = _res["tasks"]
     if not _tasks:
         if not _res["errors"]:
             st.info("この日の対象作業はありません")
+        _wp_show_warnings()
         return
     _prog = _wp_load_progress()
     _wc = st.session_state.get(_WP_CACHE_KEY)
@@ -5050,6 +5055,7 @@ def _wp_section_body() -> None:
                     with st.container(key=f"{'wpcd' if _isdone else 'wpct'}_{_h}"):
                         st.button(_wp_task_label_pc(_t, _isdone), key=f"wpcb_{_h}",
                                   use_container_width=True, on_click=_wp_set, args=(_t, not _isdone))
+    _wp_show_warnings()
 
 
 def show_store_page() -> None:

@@ -4331,6 +4331,9 @@ _WP_BLOG_STORES: "frozenset[str]" = frozenset({"新宿歌舞伎町"})
 _WP_BLOG_CAT = "⑥"
 _WP_BLOG_KIND = "ブログ"
 _WP_BLOG_FROM: "tuple[int, int, int]" = (2026, 11, 1)
+# 作業日がこの日以降のブログは、担当を前日（＝ブログの対象日 D−1）の⑥の行の色で決める（前日の担当がその結果のブログを翌日に書く）。
+# それより前の作業日は従来どおり作業日 D の⑥の色（完了済みの履歴・担当を変えない）。色が担当色でなければブログは作らない。
+_WP_BLOG_PREV_FROM: "tuple[int, int, int]" = (2026, 12, 1)
 # 「本日の仕事」の表示だけの店舗名（作業の抽出・完了キー・他機能の店舗名は変えない）
 _WP_STORE_DISPLAY: "dict[str, str]" = {"新宿歌舞伎町": "歌舞伎町"}
 # ①のローテを作らない店舗（①は 事前／結果 と、その OC 複製だけ）。作業日が開始日以降だけ
@@ -4682,10 +4685,11 @@ def _wp_tasks_for(work_date) -> dict:
     _blog_tasks = []
     if work_date >= _dt.date(*_WP_BLOG_FROM):
         for _s in sorted(_WP_BLOG_STORES):
-            _who = _blog_who.get((_s, work_date))
+            _td = work_date - _dt.timedelta(days=1)
+            _ref = _td if work_date >= _dt.date(*_WP_BLOG_PREV_FROM) else work_date
+            _who = _blog_who.get((_s, _ref))
             if not _who:
                 continue
-            _td = work_date - _dt.timedelta(days=1)
             _key = "|".join([work_date.isoformat(), _td.isoformat(), _s, "", _WP_BLOG_KIND, _who])
             _blog_tasks.append({"work_date": work_date, "target_date": _td, "store": _s,
                                 "cat": "", "kind": _WP_BLOG_KIND, "person": _who, "key": _key})

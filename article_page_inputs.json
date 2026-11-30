@@ -10785,7 +10785,7 @@
   "20261129_新宿歌舞伎町_20S.xlsx": {
     "art_kojin_enabled": true,
     "art_narabi_enabled": true,
-    "art_narabi_ranges_input": "8-9,85-87,639-642,842-844,873-876,1390-1392,608-611,1026-1028,1041-1043,1053-1055,1109-1111,1120-1122,1066-1068,1080-1082",
+    "art_narabi_ranges_input": "8-10,85-87,639-642,842-844,873-876,1390-1392,608-611,1026-1028,1041-1043,1053-1055,1109-1111,1120-1122,1066-1068,1080-1082",
     "art_retsu_enabled": false,
     "art_retsu_ranges_input": "",
     "art_suebangai_enabled": true,

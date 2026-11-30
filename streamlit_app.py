@@ -4291,6 +4291,10 @@ _WP_PRE_PREV_LATER_FROM: "tuple[int, int, int]" = (2026, 11, 1)
 # 上の前日印方式で、前日に同じ区分の印が無いときだけ「前日の同じ店舗の別の区分の印の人」で補う店舗
 # （渋谷新館は 11/9 から ⑤⑥ → ④ に変わり、11/8 に ④ の印が無いため）。他店舗は従来どおり担当者不明。
 _WP_PRE_PREV_OTHER_CAT_STORES: "frozenset[str]" = frozenset({"渋谷新館"})
+# 上の前日印方式で、前日に同じ区分の印が無いときだけ「前日の同じ店舗の①〜⑦の印の担当色」で補う店舗。
+# 前日の印の担当が1人に決まるときだけその人。複数人・印なし・担当色未設定の印があれば担当者不明（推測しない）。
+# （上野本館は 12月から ② と ⑦ の日が交互になり、⑦ の初日の前日には ② の印しか無いため）
+_WP_PRE_PREV_OTHER_CAT_UNIQUE_STORES: "frozenset[str]" = frozenset({"上野本館"})
 # 「何の日」を作る（店舗, 区分）→ 前日が空欄のときの代わりの（店舗, 区分）。
 # 何の日は対象日の前日に作り、担当は事前と同じ（前日の秋葉原② → 空欄なら前日の新宿歌舞伎町①）。
 _WP_NANNOHI: "dict[tuple[str, str], tuple[str, str]]" = {("秋葉原", "②"): ("新宿歌舞伎町", "①")}
@@ -4666,6 +4670,11 @@ def _wp_tasks_for(work_date) -> dict:
                             # 前日の同じ店舗の別の区分の印の人（行の上から最初）にする
                             _p = [w for c, w, rr in sorted(_assign.get((_s, _prev), []),
                                                            key=lambda t: t[2]) if w]
+                        if not _p and _s in _WP_PRE_PREV_OTHER_CAT_UNIQUE_STORES:
+                            # 前日の同じ店舗の印（区分は問わない）の担当色が1人に決まるときだけ。
+                            # 担当色が未設定の印が1つでもあれば別の人の可能性があるので決めない
+                            _ws = [w for c, w, rr in _assign.get((_s, _prev), [])]
+                            _p = [_ws[0]] if _ws and None not in _ws and len(set(_ws)) == 1 else []
                         _person = _p[0] if _p else _WP_UNKNOWN_PERSON
                 _key = "|".join([work_date.isoformat(), _d.isoformat(), _s, _cat, _kind, _person])
                 _tasks.append({"work_date": work_date, "target_date": _d, "store": _s,

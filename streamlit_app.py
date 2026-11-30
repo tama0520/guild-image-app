@@ -4492,6 +4492,9 @@ def _wp_month_schedule(year: int, month: int) -> dict:
     _theme = _wp_theme_colors(_wb)
     _cells, _bad, _store, _nstores = [], [], None, 0
     _blog = []    # (店舗, 日, 担当)：ブログ担当（_WP_BLOG_STORES の ⑥ の行で色が付いたセル）
+    # (店舗, 日, 区分, 色, 行)：①〜⑦が入っているが担当色を判定できないセル（_bad と同じセル）。
+    # 担当には使わない。前日印方式の店舗の「事前」（担当は前日の印で決まる）の有無の判定にだけ使う
+    _nocolor = []
     for _ri in range(_WP_FIRST_ROW - 1, min(len(_rows), _WP_LAST_ROW)):
         _row = _rows[_ri]
         _b = str(_row[1].value or "").strip() if len(_row) > 1 else ""
@@ -4519,6 +4522,7 @@ def _wp_month_schedule(year: int, month: int) -> dict:
             _who = _WP_PERSON_COLORS.get(_col or "")
             if _who is None:
                 _bad.append(f"{_store} {month}/{_di + 1} {_cat}（色 {_col or '塗りなし'}）")
+                _nocolor.append((_store, _di + 1, _cat, _col, _ri + 1))
                 continue
             _cells.append((_store, _di + 1, _cat, _who, _ri + 1))
     if _nstores == 0:
@@ -4559,10 +4563,11 @@ def _wp_month_schedule(year: int, month: int) -> dict:
             _who = _WP_PERSON_COLORS.get(_col or "")
             if _who is None:
                 _bad.append(f"{_disp} {month}/{_di + 1} {_v}（色 {_col or '塗りなし'}）")
+                _nocolor.append((_disp, _di + 1, _v, _col, _ri + 1))
                 continue
             _cells.append((_disp, _di + 1, _v, _who, _ri + 1))
     return {"ok": True, "error": "", "sheet": _ws.title, "cells": _cells, "bad": _bad,
-            "missing": _missing, "blog": _blog}
+            "missing": _missing, "blog": _blog, "nocolor": _nocolor}
 
 
 def _wp_tasks_for(work_date) -> dict:
@@ -4578,6 +4583,9 @@ def _wp_tasks_for(work_date) -> dict:
     _assign: dict = {}          # (店舗, date) -> [(区分, 担当, 行)]
     _blog_who: dict = {}        # (店舗, date) -> ブログ担当
     _loaded = set()
+    _pre_prev = _WP_PRE_PREV_STORES
+    if min(work_date, _wp_today()) >= _dt.date(*_WP_PRE_PREV_LATER_FROM):
+        _pre_prev = _pre_prev | _WP_PRE_PREV_STORES_LATER
     for _y, _m in _need:
         _res = _wp_month_schedule(_y, _m)
         if not _res["ok"]:
@@ -4588,14 +4596,20 @@ def _wp_tasks_for(work_date) -> dict:
             _assign.setdefault((_s, _dt.date(_y, _m, _d)), []).append((_cat, _who, _r))
         for _s, _d, _who in _res.get("blog", []):
             _blog_who.setdefault((_s, _dt.date(_y, _m, _d)), _who)
-        for _bad in _res["bad"]:
-            _warnings.append(f"担当色を判定できないセル: {_bad}")
+        for _s, _d, _cat, _col, _r in _res.get("nocolor", []):
+            # 前日印方式の店舗だけ：対象日の印の色が担当色でなくても（12月案件の未割当の赤など）、
+            # 事前の担当は前日の印で決まるので作業の有無の判定にだけ使う（担当 None・担当にはしない）
+            if _s in _pre_prev and (_s, _cat) not in _WP_NANNOHI:
+                _assign.setdefault((_s, _dt.date(_y, _m, _d)), []).append((_cat, None, _r))
+        for _bad, _nc in zip(_res["bad"], _res.get("nocolor", [None] * len(_res["bad"]))):
+            if _nc and _nc[0] in _pre_prev and (_nc[0], _nc[2]) not in _WP_NANNOHI:
+                _warnings.append(f"担当色を判定できないセル: {_bad}"
+                                 "（事前は前日の担当で表示・このセルの他の作業は表示していません）")
+            else:
+                _warnings.append(f"担当色を判定できないセル: {_bad}")
         for _ms in _res.get("missing", []):
             _warnings.append(f"{_y}/{_m} 追加店舗を読めません: {_ms}")
     _tasks, _seen = [], set()
-    _pre_prev = _WP_PRE_PREV_STORES
-    if min(work_date, _wp_today()) >= _dt.date(*_WP_PRE_PREV_LATER_FROM):
-        _pre_prev = _pre_prev | _WP_PRE_PREV_STORES_LATER
     _cat2_self = min(work_date, _wp_today()) >= _dt.date(*_WP_CAT2_SELF_FROM)
     _order = sorted(_assign.keys(), key=lambda k: (k[1], min(r for _, _, r in _assign[k])))
     for (_s, _d) in _order:
@@ -4605,6 +4619,8 @@ def _wp_tasks_for(work_date) -> dict:
                 _rules = _rules + (("何の日", -1),)
             for _kind, _off in _rules:
                 if _d + _dt.timedelta(days=_off) != work_date:
+                    continue
+                if _who is None and _kind != "事前":
                     continue
                 if (_cat == "①" and _kind == "ローテ" and _s in _WP_NO_CAT1_ROTE_STORES
                         and work_date >= _dt.date(*_WP_NO_CAT1_ROTE_FROM)):
@@ -4629,7 +4645,7 @@ def _wp_tasks_for(work_date) -> dict:
                     _fs, _fc = _WP_NANNOHI[(_s, _cat)]
                     _p = [w for c, w, rr in _assign.get((_s, _prev), []) if c == _cat]
                     if not _p:
-                        _p = [w for c, w, rr in _assign.get((_fs, _prev), []) if c == _fc]
+                        _p = [w for c, w, rr in _assign.get((_fs, _prev), []) if c == _fc and w]
                     if not _p:
                         _why = ("前月のシートを読めないため" if (_prev.year, _prev.month) not in _loaded
                                 else f"{_prev.month}/{_prev.day}の{_s}{_cat}・{_fs}{_fc}がどちらも空欄のため")
@@ -4644,12 +4660,12 @@ def _wp_tasks_for(work_date) -> dict:
                     if (_prev.year, _prev.month) not in _loaded:
                         _person = _WP_UNKNOWN_PERSON
                     else:
-                        _p = [w for c, w, rr in _assign.get((_s, _prev), []) if c == _cat]
+                        _p = [w for c, w, rr in _assign.get((_s, _prev), []) if c == _cat and w]
                         if not _p and _s in _WP_PRE_PREV_OTHER_CAT_STORES:
                             # 前日に同じ区分の印が無い（区分が切り替わった初日など）ときだけ、
                             # 前日の同じ店舗の別の区分の印の人（行の上から最初）にする
                             _p = [w for c, w, rr in sorted(_assign.get((_s, _prev), []),
-                                                           key=lambda t: t[2])]
+                                                           key=lambda t: t[2]) if w]
                         _person = _p[0] if _p else _WP_UNKNOWN_PERSON
                 _key = "|".join([work_date.isoformat(), _d.isoformat(), _s, _cat, _kind, _person])
                 _tasks.append({"work_date": work_date, "target_date": _d, "store": _s,
@@ -4963,7 +4979,7 @@ def _wp_section_body() -> None:
     for _e in _res["errors"]:
         st.error(f"❌ {_e}（取得できた分の作業だけを表示しています）")
     for _w in _res["warnings"]:
-        st.warning(f"⚠️ {_w}（このセルの作業は表示していません）")
+        st.warning(f"⚠️ {_w}" + ("" if "表示していません" in _w else "（このセルの作業は表示していません）"))
     _tasks = _res["tasks"]
     if not _tasks:
         if not _res["errors"]:

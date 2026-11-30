@@ -107,22 +107,29 @@ STORES: dict[str, list[str]] = {
     # 別入口（下の _STORE_DATA_ALIAS 参照。トップの並びは _TOP_MENU_ORDER）
     "モグ玄・新宿歌舞伎町": _IMAGE_TYPES,
     "モグ玄・新大久保": _IMAGE_TYPES,
+    "モグ玄・上野新館": _IMAGE_TYPES,
 }
 
 # 既存店舗と同じ Pision データ・同じ機能を使う別入口の店舗 {入口の店舗名: データ元の店舗名}。
 # 入力の保存・画面・出力フォルダは入口の店舗名で分け、Pisionのホール判定と
 # 結果テキストの店名表記だけデータ元の店舗名を使う。トップのボタン順は _TOP_MENU_ORDER。
 _STORE_DATA_ALIAS: "dict[str, str]" = {"モグ玄・新宿歌舞伎町": "新宿歌舞伎町",
-                                       "モグ玄・新大久保": "新大久保"}
+                                       "モグ玄・新大久保": "新大久保",
+                                       "モグ玄・上野新館": "上野新館"}
 
 
 def _data_store(store: str) -> str:
     """Pision取得・店名表記に使うデータ元の店舗名（別入口でなければそのまま）。"""
     return _STORE_DATA_ALIAS.get(store, store)
 
+
+# モグ玄・新大久保と同じ専用処理（はにぃポスト結果テキスト・ローテ冒頭・毎日オススメ1枚化など）を使う店舗。
+# 店名表記はデータ元（_data_store）から作る。モグ玄・上野新館は初期実装として新大久保と同じ仕様。
+_MOGU_SHINO_STYLE_STORES: "frozenset[str]" = frozenset({"モグ玄・新大久保", "モグ玄・上野新館"})
+
 # オススメ機種ピックアップ・素材メモ・詳細結果テキスト機能を持つ店舗
 # 新店舗に同機能を追加するにはここに店舗名を追記するだけでよい
-EXTENDED_FEATURE_STORES: frozenset[str] = frozenset({"新宿歌舞伎町", "西武新宿", "新大久保", "高田馬場", "上野本館", "上野新館", "渋谷新館", "赤坂見附", "新小岩", "溝の口本館", "溝の口新館", "稲毛", "モグ玄・新大久保", "モグ玄・新宿歌舞伎町"})
+EXTENDED_FEATURE_STORES: frozenset[str] = frozenset({"新宿歌舞伎町", "西武新宿", "新大久保", "高田馬場", "上野本館", "上野新館", "渋谷新館", "赤坂見附", "新小岩", "溝の口本館", "溝の口新館", "稲毛", "モグ玄・新大久保", "モグ玄・上野新館", "モグ玄・新宿歌舞伎町"})
 
 # 店舗ごとの結果テキスト絵文字設定 {store: (e1, e2)}
 # e1=冒頭アイコン, e2=セクション見出しアイコン
@@ -130,6 +137,7 @@ EXTENDED_FEATURE_STORES: frozenset[str] = frozenset({"新宿歌舞伎町", "西�
 STORE_EMOJI_CONFIG: dict[str, tuple[str, str]] = {
     "新大久保":   ("🐝", "🍯"),
     "モグ玄・新大久保": ("🐝", "🍯"),
+    "モグ玄・上野新館": ("🐝", "🍯"),
     "新小岩":     ("✨", "🍀"),
     "溝の口新館": ("📢", "🎁"),
     "西武新宿":   ("✨", "👑"),
@@ -149,6 +157,7 @@ STORE_RESULT_TRANSFORMS: dict[str, list[tuple[str, str]]] = {
     # モグ玄2店舗：結果テキスト（⑧・⑧📝）の「♦」をすべて「🔶」に（記号だけ。文字・改行・数値は不変）
     "モグ玄・新宿歌舞伎町": [("♦", "🔶")],
     "モグ玄・新大久保":     [("♦", "🔶")],
+    "モグ玄・上野新館":     [("♦", "🔶")],
 }
 
 # ローテ結果テキストの絵文字設定 {store: (機種名囲み絵文字, 枚数ティア絵文字)}
@@ -158,6 +167,7 @@ ROTE_EMOJI_CONFIG: dict[str, tuple[str, str]] = {
     "上野本館":   ("🗼", "👑"),
     "新大久保":   ("🍯", "🐝"),
     "モグ玄・新大久保": ("🍯", "🐝"),
+    "モグ玄・上野新館": ("🍯", "🐝"),
     "溝の口新館": ("🌠", "🚨"),
 }
 
@@ -166,6 +176,7 @@ ROTE_EMOJI_CONFIG: dict[str, tuple[str, str]] = {
 ROTE_BAN_EMOJI_CONFIG: dict[str, str] = {
     "新大久保": "✨",
     "モグ玄・新大久保": "✨",
+    "モグ玄・上野新館": "✨",
 }
 
 # ローテ結果テキストで機種名を「【機種名】」で囲む店舗。
@@ -176,6 +187,7 @@ _ROTE_BRACKET_NAME_STORES: "frozenset[str]" = frozenset({
     "モグ玄・新宿歌舞伎町",
     "新大久保",
     "モグ玄・新大久保",
+    "モグ玄・上野新館",
 })
 
 # ローテ画像・台番列の背景色 {store: hex}
@@ -186,6 +198,7 @@ ROTE_BAN_COLOR_CONFIG: dict[str, str] = {
     "渋谷新館":     "#F7EBCB",
     "新大久保":     "#AED6F1",
     "モグ玄・新大久保": "#AED6F1",
+    "モグ玄・上野新館": "#AED6F1",
     "新宿歌舞伎町": "#FFF2CD",
     "モグ玄・新宿歌舞伎町": "#FFF2CD",
 }
@@ -223,6 +236,7 @@ _ROTE_NEW_THEME_STORES: "frozenset[str]" = frozenset({
     "渋谷新館",
     "新大久保",
     "モグ玄・新大久保",
+    "モグ玄・上野新館",
     "モグ玄・新宿歌舞伎町",
 })
 
@@ -236,7 +250,7 @@ def _rote_new_theme(store: str) -> bool:
 # 台番一覧の見本（_BAN_LIST_*）と同じ紺／青系・NotoSansJP-Black にする店舗。
 # 紫系（_ROTE_NEW_THEME_STORES / _ROTE_WEEKLY_NEW_THEME_STORES）より優先する。
 # 変えるのは色と書体だけで、サイズ・列幅・行高・配置・データ・ファイル名は変更しない。
-_ROTE_MOGU_THEME_STORES: "frozenset[str]" = frozenset({"モグ玄・新大久保", "モグ玄・新宿歌舞伎町"})
+_ROTE_MOGU_THEME_STORES: "frozenset[str]" = frozenset({"モグ玄・新大久保", "モグ玄・上野新館", "モグ玄・新宿歌舞伎町"})
 C_ROTE_MOGU_HDR_BG = "#1D3461"   # 台番・日付ヘッダー／表タイトル・日付行（見本タイトルバーの紺）
 C_ROTE_MOGU_MAC_BG = "#4A7ABF"   # 機種名（見本「高配分」見出しの青）
 C_ROTE_MOGU_BAN_BG = "#C0D8EE"   # 台番セル／表の項目列（見本本文の濃いほうの青）
@@ -280,6 +294,7 @@ _ROTE_WEEKLY_NEW_THEME_STORES: "frozenset[str]" = frozenset({
     "渋谷新館",
     "新大久保",
     "モグ玄・新大久保",
+    "モグ玄・上野新館",
 })
 
 # ローテ用の月間オススメ表で、①機種名だけを常時表示し②〜⑤をアコーディオンへ入れる店舗・表。
@@ -289,12 +304,13 @@ _WEEKLY_ACC_TABLES: "frozenset[int]" = frozenset({2, 4})
 # 上野本館と同じ「📅 月間オススメ表①（t2）」を使う店舗。
 # 開始日のある店舗は、基準日（Excel日付／今日）が開始日より前なら①を表示・生成しない。
 # monthly_start が未保存なら開始日を初日として扱う（初日固定→7日スライドは上野本館と同じ計算）。
-_MONTHLY_T2_STORES: "frozenset[str]" = frozenset({"上野本館", "新大久保", "モグ玄・新大久保"})
+_MONTHLY_T2_STORES: "frozenset[str]" = frozenset({"上野本館", "新大久保", "モグ玄・新大久保", "モグ玄・上野新館"})
 _MONTHLY_T2_FIRST_DAY: "dict[str, datetime.date]" = {"新大久保": datetime.date(2026, 10, 27),
                                                      "モグ玄・新大久保": datetime.date(2026, 10, 27)}
 # ①の機種名を2欄にする店舗と、未保存時の初期値（machine_name / machine_name2）・タイトル初期値
 _MONTHLY_T2_TWO_MACHINES: "dict[str, tuple[str, str]]" = {"新大久保": ("ネオアイム", "ゴージャグ3"),
-                                                          "モグ玄・新大久保": ("ネオアイム", "ゴージャグ3")}
+                                                          "モグ玄・新大久保": ("ネオアイム", "ゴージャグ3"),
+                                                          "モグ玄・上野新館": ("", "")}
 _MONTHLY_T2_DEFAULT_TITLE: "dict[str, str]" = {"新大久保": "毎日オススメ ネオアイム・ゴージャグ3",
                                                "モグ玄・新大久保": "毎日オススメ ネオアイム・ゴージャグ3"}
 
@@ -868,6 +884,7 @@ STORE_NARABI_SCRIPT: dict[str, str] = {
     "稲毛":   _NARABI_GENERIC,
     "秋葉原": _NARABI_GENERIC,
     "モグ玄・新大久保": _NARABI_GENERIC,
+    "モグ玄・上野新館": _NARABI_GENERIC,
     "モグ玄・新宿歌舞伎町": _NARABI_GENERIC,
 }
 
@@ -2417,6 +2434,7 @@ _ROTE_PLAIN_STORES: "frozenset[str]" = frozenset({
     "西武新宿",
     "新大久保",
     "モグ玄・新大久保",
+    "モグ玄・上野新館",
     "溝の口本館",
     "溝の口新館",
 })
@@ -4173,7 +4191,7 @@ _SP_MENU_BREAKPOINT = 640
 # トップの店舗／機能ボタンの並び（PC は4列で左上から、スマホは1列で上から。両方この順）。
 # "other"／"osusume_top"／"yg" は「その他」「おすすめ」「YG用」。遷移先・key は従来どおり。
 _TOP_MENU_ORDER: "tuple[str, ...]" = (
-    "モグ玄・新宿歌舞伎町", "モグ玄・新大久保", "秋葉原", "上野本館", "上野新館", "渋谷新館",
+    "モグ玄・新宿歌舞伎町", "モグ玄・新大久保", "モグ玄・上野新館", "秋葉原", "上野本館", "上野新館", "渋谷新館",
     "赤坂見附", "稲毛", "西武新宿", "新大久保", "高田馬場", "新小岩",
     "溝の口本館", "溝の口新館", "新宿歌舞伎町", "other", "osusume_top", "yg", "sloverse",
 )
@@ -5305,6 +5323,7 @@ _ARTICLE_BTN_HIDE_STORES: "frozenset[str]" = frozenset({"渋谷新館"})
 _ITYPE_BTN_HIDE: "frozenset[tuple[str, str]]" = frozenset({
     ("渋谷新館", "rote_mode_btn"),          # 📋 ローテ用
     ("モグ玄・新大久保", "rote_mode_btn"),  # 📋 ローテ用（通常の「新大久保」は表示のまま）
+    ("モグ玄・上野新館", "rote_mode_btn"),  # 📋 ローテ用（モグ玄・新大久保と同じ）
     ("新宿歌舞伎町", "rote_mode_btn"),      # 📋 ローテ用
     ("新宿歌舞伎町", "auto_slump_btn"),     # 📊 かぶぱポストの結果用
     ("秋葉原", "auto_article_btn"),         # 📰 記事用
@@ -5574,7 +5593,7 @@ def show_image_type_page() -> None:
                 ("📰 記事用", "auto_article_btn", "auto_article", False),
                 ("📊 かぶぱポストの結果用", "auto_slump_btn", "auto_slump", True),
             ])
-        elif store in ("溝の口本館", "溝の口新館", "西武新宿", "渋谷新館", "新大久保", "モグ玄・新大久保"):
+        elif store in ("溝の口本館", "溝の口新館", "西武新宿", "渋谷新館", "新大久保", "モグ玄・新大久保", "モグ玄・上野新館"):
             # ローテあり：2列横並び
             st.markdown(
                 """<style>
@@ -8249,7 +8268,7 @@ def format_result_memo_sections(
 
 # 結果ポスト用の結果テキストを「はにぃポスト結果考察」の固定構成で出す店舗。
 # 見出し・🍯機種名（画像を作った機種数）・📍×3・画像を作った機種の結果・💬・🔍 だけを出力する。
-_HONEY_POST_RESULT_STORES: "frozenset[str]" = frozenset({"新大久保", "モグ玄・新大久保"})
+_HONEY_POST_RESULT_STORES: "frozenset[str]" = frozenset({"新大久保", "モグ玄・新大久保", "モグ玄・上野新館"})
 
 # スランプ付き結果ポスト用の結果テキストを専用の固定構成で出す店舗（モグ玄・新宿歌舞伎町だけ）。
 # 日付 → 【 店名 】 → 『  』×3 → 🎯かぶぱポスト結果考察＋「・」×5 → ☆優秀機種 → 🔴高配分機種 → ♦並び → 🟨末尾
@@ -9505,6 +9524,7 @@ def generate_report_text(
     _STORE_DISPLAY_NAMES: dict[str, str] = {
         "西武新宿": "エスパス 西武 新宿",
         "モグ玄・新大久保": "エスパス新大久保",
+        "モグ玄・上野新館": "エスパス上野新館",
         "モグ玄・新宿歌舞伎町": "エスパス新宿歌舞伎町",
     }
     # 「その他」配下（エスパス以外）は設定の display_name をそのまま使う。
@@ -9537,13 +9557,13 @@ def generate_report_text(
             + [(it, _high_avg_of(it)) for it in high_ratio_list
                if it.get("has_image", True) is not False
                and (it["name"] not in _demoted_names
-                    or (store_name == "モグ玄・新大久保" and it.get("is_yushu")))
+                    or (store_name in _MOGU_SHINO_STYLE_STORES and it.get("is_yushu")))
                and it["name"] not in _hide_sum])
         _hp_items.sort(key=lambda p: (-p[1], _make_safe_fn(str(p[0].get("name", "")))))
         # モグ玄・新大久保 × 結果ポスト用の⑧（通常）・⑧📝だけ：②下段（その他の好成績機種）に記入した機種を分ける
         # （全台は②下段の全台、優秀台は②下段の優秀台の機種名で判定。並び順は上の平均差枚の多い順のまま）
         _hp_low_items: list = []
-        if store_name == "モグ玄・新大久保" and mshino_lower is not None and mshino_upper is not None:
+        if store_name in _MOGU_SHINO_STYLE_STORES and mshino_lower is not None and mshino_upper is not None:
             _nm_set = lambda _ms: {str(_m).strip() for _m in (_ms or []) if str(_m).strip()}
             _lz_n, _ly_n = _nm_set(mshino_lower[0]), _nm_set(mshino_lower[1])
             _uz_n, _uy_n = _nm_set(mshino_upper[0]), _nm_set(mshino_upper[1])
@@ -9566,7 +9586,7 @@ def generate_report_text(
                      for it, avg in _hp_items]
         _hp_low_items = [({**it, "name": it.get("img_name") or it["name"]}, avg)
                          for it, avg in _hp_low_items]
-        if store_name == "モグ玄・新大久保":
+        if store_name in _MOGU_SHINO_STYLE_STORES:
             # モグ玄・新大久保だけの新形式。機種一覧・並び順・平均（all_avg_diff）は上の _hp_items のまま。
             # 全体＝_zendai_total_stat(diff_raw)、ジャグラー＝_juggler_total_stat(df, juggler_series)（既存の集計）。
             _zst_m = _zendai_total_stat(diff_raw)
@@ -10316,6 +10336,7 @@ _KOJIN_DATE_SCOPED_STORES: frozenset[str] = frozenset({
     "西武新宿",
     "新大久保",
     "モグ玄・新大久保",
+    "モグ玄・上野新館",
     "溝の口本館",
     "溝の口新館",
     "赤坂見附",
@@ -16543,9 +16564,9 @@ def _pv_set_on(store: str, excel_name: str, fname: str) -> None:
 #   🔍プレビュー・⑧：run_auto_pipeline() の戻り値＋末尾・⑤の掲載台 → _ban_list_image()
 #   📝記入部分のみプレビュー・📝の⑧：記入部分の画像名→掲載台番 → _ban_list_image_manual()
 # この店舗では高配分・並びの個別画像は作らず、この一覧へ載せる（4経路とも）。
-_BAN_LIST_IMG_STORES: "frozenset[str]" = frozenset({"モグ玄・新大久保", "モグ玄・新宿歌舞伎町"})
+_BAN_LIST_IMG_STORES: "frozenset[str]" = frozenset({"モグ玄・新大久保", "モグ玄・上野新館", "モグ玄・新宿歌舞伎町"})
 # 📝・⑧📝の台番一覧（②だけ・縦長1列・はにぃポスト結果考察）を作る店舗。通常の一覧とは分ける
-_BAN_LIST_MANUAL_STORES: "frozenset[str]" = frozenset({"モグ玄・新大久保"})
+_BAN_LIST_MANUAL_STORES: "frozenset[str]" = frozenset({"モグ玄・新大久保", "モグ玄・上野新館"})
 
 
 def _mogu_shino_no_purple(store: str) -> bool:
@@ -16611,6 +16632,7 @@ _BAN_LIST_GROW_STORES: "frozenset[str]" = frozenset({"モグ玄・新宿歌舞�
 # name_gap＝機種名列と台番列の間。
 _BAN_LIST_STYLE: "dict[str, dict]" = {
     "モグ玄・新大久保": {"title_fs": 32, "hdr_fs": 18, "name_gap": 58},
+    "モグ玄・上野新館": {"title_fs": 32, "hdr_fs": 18, "name_gap": 58},
     "モグ玄・新宿歌舞伎町": {"title_fs": 32, "hdr_fs": 18, "name_gap": 58},
 }
 _BAN_LIST_FN = "台番一覧.png"
@@ -30260,6 +30282,7 @@ _ROTE_NEW_TEXT_STORES: "frozenset[str]" = frozenset({
     "西武新宿",
     "新大久保",
     "モグ玄・新大久保",
+    "モグ玄・上野新館",
 })
 
 
@@ -30351,10 +30374,10 @@ def _generate_rote_result_text(
             f"🏆{week_str}オススメポスター🏆",
             (f"{day_num}日目" if _new_text else f"＼＼{day_num}日目結果／／"),
         ]
-        if store == "モグ玄・新大久保":
+        if store in _MOGU_SHINO_STYLE_STORES:
             # モグ玄・新大久保だけ冒頭を差し替える。day_num は上の既存計算のまま（期間の表記は出さない）
             lines = [f"{date_obj.month}月{date_obj.day}日（{dow}）", "",
-                     "【 エスパス新大久保 】", "", "",
+                     f"【 エスパス{_data_store(store)} 】", "", "",
                      f"🔶オススメポスター{day_num}日目🔶"]
 
     _re, _te = ROTE_EMOJI_CONFIG.get(store, ("🌌", "🔥"))
@@ -30365,11 +30388,11 @@ def _generate_rote_result_text(
     # 他店舗へ展開するときはこの条件だけを広げる。
     # 差枚帯の閾値・台番の抽出条件・並び順は変更しない。
     if store in _ROTE_NEW_TEXT_STORES:
-        _tp, _ts, _be = ("💡" if store in ("モグ玄・新大久保", "モグ玄・新宿歌舞伎町") else "💎"), "", "・"
+        _tp, _ts, _be = ("💡" if store in ("モグ玄・新大久保", "モグ玄・上野新館", "モグ玄・新宿歌舞伎町") else "💎"), "", "・"
     else:
         _tp, _ts = _te, _te
     # 差枚帯の語尾。モグ玄2店舗だけ「以上」（閾値・判定 >= は不変）
-    _tw = "以上" if store in ("モグ玄・新宿歌舞伎町", "モグ玄・新大久保") else "超"
+    _tw = "以上" if store in ("モグ玄・新宿歌舞伎町", "モグ玄・新大久保", "モグ玄・上野新館") else "超"
     name_col = "機種名" if "機種名" in df.columns else None
     tiers = [
         (10000, None,  f"{_tp}10,000枚{_tw}{_ts}"),
@@ -30399,7 +30422,7 @@ def _generate_rote_result_text(
         else:
             lines.append(f"{_re}{machine_name}{_re}")
 
-        if store in ("モグ玄・新大久保", "モグ玄・新宿歌舞伎町"):
+        if store in ("モグ玄・新大久保", "モグ玄・上野新館", "モグ玄・新宿歌舞伎町"):
             # モグ玄2店舗だけ差枚帯の見出しを出さず「台番：差枚」を差枚降順（同差枚は台番昇順）で並べる。
             # 対象台（+1,000枚以上）は差枚帯の合計と同じ。機種間は空行2行
             for _, row in sub.sort_values(["差枚", "台番"], ascending=[False, True]).iterrows():
@@ -30431,11 +30454,11 @@ def _monthly_t2_result_text(
     dow = ["月", "火", "水", "木", "金", "土", "日"][date_obj.weekday()]
     lines = [f"{date_obj.month}/{date_obj.day}({dow})📝結果📝", store_full, "",
              "🏆毎日オススメポスター🏆"]
-    _mogu = store == "モグ玄・新大久保"
+    _mogu = store in _MOGU_SHINO_STYLE_STORES
     if _mogu:
         # モグ玄・新大久保だけ冒頭と差枚帯の絵文字を差し替える（抽出・並び・台番行は不変）
         lines = [f"{date_obj.month}月{date_obj.day}日（{dow}）", "",
-                 "【 エスパス新大久保 】", "", "🔴毎日オススメポスター🔴"]
+                 f"【 エスパス{_data_store(store)} 】", "", "🔴毎日オススメポスター🔴"]
     for kw in machines:
         kw = (kw or "").strip()
         if not kw:
@@ -32412,7 +32435,7 @@ def show_rote_page() -> None:
             except Exception:
                 pass
 
-    if uploaded is None and store not in ("渋谷新館", "上野本館", "溝の口新館", "溝の口本館", "西武新宿", "新大久保", "モグ玄・新大久保"):
+    if uploaded is None and store not in ("渋谷新館", "上野本館", "溝の口新館", "溝の口本館", "西武新宿", "新大久保", "モグ玄・新大久保", "モグ玄・上野新館"):
         st.info("Excelをアップロードすると機種名入力欄が表示されます。")
         st.markdown("---")
         if st.button("← 画像種類選択に戻る", key="rote_back_top"):
@@ -33117,7 +33140,7 @@ def show_rote_page() -> None:
                 # 複数機種を1枚に描く処理は generate_rote_image() の既存処理をそのまま使う。
                 _t2_have = [_m for _m in _t2_macs
                             if "機種名" in df.columns and not _rote_match_sub(df, "機種名", _m).empty]
-                if store == "モグ玄・新大久保" and len(_t2_have) >= 2:
+                if store in _MOGU_SHINO_STYLE_STORES and len(_t2_have) >= 2:
                     _t2_one = "・".join(_t2_have)
                     _t2im = _rote_margin(store, generate_rote_image(
                         df, _t2_have, date_label=_rote_date_label, store=store,
@@ -33135,7 +33158,7 @@ def show_rote_page() -> None:
                 if _t2_macs:
                     _t2_result = _monthly_t2_result_text(df, _t2_macs, _rd, _rote_store_full, store=store)
                     _t2_pk = "🔴毎日オススメポスター🔴"
-                    if store == "モグ玄・新大久保" and _rote_result and _t2_pk in _t2_result:
+                    if store in _MOGU_SHINO_STYLE_STORES and _rote_result and _t2_pk in _t2_result:
                         # モグ玄・新大久保だけ、通常ローテ結果の後ろへ空行2行で毎日オススメ部分
                         # （🔴…🔴以降。冒頭の日付・店名は重ねない）をつなぎ、結果テキスト.txt 1つにする
                         _rote_result = _rote_result + "\n\n\n" + _t2_pk + _t2_result.split(_t2_pk, 1)[1]

@@ -4202,6 +4202,10 @@ _TOP_MENU_ORDER: "tuple[str, ...]" = (
 _TOP_DISABLED_STORES: "tuple[str, ...]" = (
     "西武新宿", "新大久保", "高田馬場", "新小岩", "溝の口本館", "溝の口新館",
 )
+# トップで一時的に表示しない店舗ボタン（2026-12-01〜）。PC・スマホとも出さず、空き枠も残さない（後ろが詰まる）。
+# 店舗の登録（STORES・_STORE_DATA_ALIAS）・ページ・機能・保存データはすべて残す。
+# 再表示するときはこの集合から外すだけ（並びは _TOP_MENU_ORDER のまま）。
+_TOP_HIDDEN_STORES: "frozenset[str]" = frozenset({"モグ玄・上野新館"})
 _TOP_GRAY_BTN_CSS = (
     "<style>"
     "[class*='st-key-top_gray_'] button,[class*='st-key-sp_top_gray_'] button{"
@@ -5099,7 +5103,7 @@ def show_store_page() -> None:
     _extra = [_s for _s in STORES if _s not in _menu]
     _menu[_menu.index("other"):_menu.index("other")] = _extra
     _menu = [_t for _t in _menu if (_t != "other" or _has_other) and (_t != "yg" or _has_yg)
-             and (_t != "sloverse" or _has_slv)]
+             and (_t != "sloverse" or _has_slv) and _t not in _TOP_HIDDEN_STORES]
     _menu_lbl = {"other": ("その他", "store_other"), "osusume_top": ("おすすめ", "store_osusume_top"),
                  "yg": ("YG用", "store_yg"), "sloverse": ("スロバース用", "store_sloverse")}
 

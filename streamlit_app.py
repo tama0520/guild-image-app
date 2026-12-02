@@ -24773,7 +24773,12 @@ def show_auto_page(with_slump: bool = False) -> None:
                 # スロバース用 × other_slump：今回同じ名前の画像を作ったときは、前回の `NN_{名前}`
                 # （スランプ合成済み）とその横版 `(NN_){名前}_side.jpg` を先に消す。
                 # 消さないと下の連番外しで前回分が今回分を上書きし、スランプが二重に合成される。
-                if with_slump and _sloverse_slump_on():
+                # 2026-12-02：「その他」グループの店舗（_group なし＝YG用・スロバース用・マルハン大山を除く）
+                # × other_slump にも同じ処理を使う（⑦の再実行でパネルとスランプが重なっていたため）。
+                if with_slump and (_sloverse_slump_on() or (
+                        st.session_state.get("page") == "other_slump"
+                        and _is_other_store(store)
+                        and not _other_store_cfg(store).get("_group"))):
                     _now_sv = set(os.listdir(output_dir))
                     for _f_sv in sorted(_now_sv):
                         _m_sv = re.fullmatch(r"(?:\d{2}_)?(.+)_side\.jpg", _f_sv)

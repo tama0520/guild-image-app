@@ -6126,16 +6126,145 @@ def _rm_stale_image(output_dir: str, base_fn: str, log=None) -> list[str]:
     return _removed
 
 
-def _make_zip_bytes(dir_path: str) -> bytes:
-    """dir_path 以下のファイルをすべてZIP化してbytesで返す（サブフォルダ含む）。"""
+def _make_zip_bytes(dir_path: str, exclude: "set[str] | None" = None) -> bytes:
+    """dir_path 以下のファイルをすべてZIP化してbytesで返す（サブフォルダ含む）。
+    exclude に入れたファイル名（dir_path 直下の名前）は入れない（既定 None＝従来どおり全部）。"""
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
         for root, _dirs, files in os.walk(dir_path):
             for fname in sorted(files):
+                if exclude and root == dir_path and fname in exclude:
+                    continue
                 fpath = os.path.join(root, fname)
                 arcname = os.path.relpath(fpath, dir_path)
                 zf.write(fpath, arcname)
     return buf.getvalue()
+
+
+# ── ⑧（画面の⑦実行）の出力：作業フォルダで生成 → 出力フォルダへ公開 ─────────────
+# ローカルの出力フォルダ（Desktop\YYYYMMDD_店舗）は実行のたびに空にせず、結果ポスト用とスランプ付きでも
+# 共有するため、前回の生成物が残る／連番外しで前回の合成済み画像が今回分を上書きする問題があった。
+# 通常の⑧は Cloud と同じく独立した作業フォルダで生成し、最後に生成物だけを出力フォルダへ公開する。
+# 公開時に消すのは「前回の公開で記録した生成物（一覧にあり・大きさと更新時刻が記録どおり）」だけ。
+# 手置き・一覧外・記録後に変わったファイルは消さない（一覧が無い・壊れているときは何も消さない）。
+_OUT_MANIFEST_FN = ".guild_generated.json"
+_OUT_LOCK_FN = ".guild_generated.lock"
+_OUT_EXCLUDE = {_OUT_MANIFEST_FN, _OUT_LOCK_FN}
+
+
+def _out_rel_ok(base: str, rel) -> "str | None":
+    """一覧の相対パスを検証し、出力フォルダ内の実パスを返す（外を指す・..・絶対パス・リンクは None）。"""
+    try:
+        if not isinstance(rel, str) or not rel or os.path.isabs(rel) or ":" in rel:
+            return None
+        _parts = rel.replace("\\", "/").split("/")
+        if any(_p in ("", ".", "..") for _p in _parts) or _parts[0] in _OUT_EXCLUDE:
+            return None
+        _full = os.path.join(base, *_parts)
+        _rb = os.path.realpath(base)
+        if os.path.commonpath([_rb, os.path.realpath(_full)]) != _rb:
+            return None
+        if os.path.islink(_full):
+            return None
+        return _full
+    except Exception:
+        return None
+
+
+def _out_manifest_load(final_dir: str) -> dict:
+    """前回の公開で記録した生成物 {相対パス: [サイズ, 更新時刻ns]}（無い・空・壊れていれば空）。"""
+    try:
+        with open(os.path.join(final_dir, _OUT_MANIFEST_FN), encoding="utf-8") as _f:
+            _d = json.load(_f)
+        _files = _d.get("files", {}) if isinstance(_d, dict) else {}
+        return {_k: _v for _k, _v in _files.items()
+                if isinstance(_k, str) and isinstance(_v, list) and len(_v) == 2
+                and all(isinstance(_x, int) and not isinstance(_x, bool) for _x in _v)}
+    except Exception:
+        return {}
+
+
+def _out_lock(final_dir: str, timeout: float = 60.0) -> "str | None":
+    """出力フォルダごとの短いロック（公開の間だけ）。取れたらロックファイルのパス、取れなければ None。"""
+    import time as _t
+    _lp = os.path.join(final_dir, _OUT_LOCK_FN)
+    _end = _t.time() + timeout
+    while True:
+        try:
+            _fd = os.open(_lp, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            os.close(_fd)
+            return _lp
+        except FileExistsError:
+            try:
+                if _t.time() - os.path.getmtime(_lp) > 300:   # 5分以上残っている＝異常終了の残骸
+                    os.remove(_lp)
+                    continue
+            except OSError:
+                pass
+            if _t.time() > _end:
+                return None
+            _t.sleep(0.3)
+        except OSError:
+            return None
+
+
+def _out_publish(work_dir: str, final_dir: str) -> "tuple[list, int, str | None]":
+    """作業フォルダの生成物を出力フォルダへ公開する。戻り値: (整理した前回分, 公開した数, 警告)。
+    1) 前回の公開で記録した生成物のうち、大きさと更新時刻が記録どおりのものだけ消す
+    2) 今回の生成物を上書きコピー（出力フォルダ側がリンク・フォルダの名前は書かない）
+    3) 今回公開したファイルを一覧に記録（隠しファイル）"""
+    import shutil
+    os.makedirs(final_dir, exist_ok=True)
+    _lp = _out_lock(final_dir)
+    _warn = None if _lp else "出力フォルダを他の処理が使用中のため、前回分の整理をせずに保存しました。"
+    _removed, _files = [], {}
+    try:
+        if _lp:
+            for _rel, (_sz, _mt) in sorted(_out_manifest_load(final_dir).items()):
+                _fp = _out_rel_ok(final_dir, _rel)
+                if not _fp or not os.path.isfile(_fp):
+                    continue
+                _stt = os.stat(_fp)
+                if _stt.st_size != _sz or _stt.st_mtime_ns != _mt:
+                    continue   # 記録後に変わった＝手で差し替えた可能性があるので残す
+                try:
+                    os.remove(_fp)
+                    _removed.append(_rel)
+                except OSError:
+                    pass
+        for _root, _dirs, _fns in os.walk(work_dir):
+            for _fn in sorted(_fns):
+                _src = os.path.join(_root, _fn)
+                _rel = os.path.relpath(_src, work_dir).replace(os.sep, "/")
+                _dst = _out_rel_ok(final_dir, _rel)
+                if not _dst or os.path.isdir(_dst):
+                    _warn = _warn or f"出力フォルダの {_rel} は書き込めないため保存しませんでした。"
+                    continue
+                os.makedirs(os.path.dirname(_dst), exist_ok=True)
+                shutil.copyfile(_src, _dst)
+                _stt = os.stat(_dst)
+                _files[_rel] = [_stt.st_size, _stt.st_mtime_ns]
+        if _lp:
+            _mp = os.path.join(final_dir, _OUT_MANIFEST_FN)
+            _tmp = _mp + ".tmp"
+            with open(_tmp, "w", encoding="utf-8") as _f:
+                json.dump({"files": _files}, _f, ensure_ascii=False, indent=1)
+            if os.path.exists(_mp) and platform.system() == "Windows":
+                import ctypes
+                ctypes.windll.kernel32.SetFileAttributesW(_mp, 0x80)
+            os.replace(_tmp, _mp)
+            if platform.system() == "Windows":
+                import ctypes
+                ctypes.windll.kernel32.SetFileAttributesW(_mp, 0x02)   # 隠しファイル
+    except Exception as _e:
+        _warn = f"出力フォルダへの保存で問題がありました: {_e}"
+    finally:
+        if _lp:
+            try:
+                os.remove(_lp)
+            except OSError:
+                pass
+    return _removed, len(_files), _warn
 
 
 _CIRCLE_TO_ASCII = {
@@ -23493,7 +23622,7 @@ def show_auto_page(with_slump: bool = False) -> None:
             """, height=_h_m)
             if os.path.isdir(output_dir):
                 try:
-                    _m_zip_data = _make_zip_bytes(output_dir)
+                    _m_zip_data = _make_zip_bytes(output_dir, exclude=_OUT_EXCLUDE)
                     if _IS_CLOUD:
                         if _auto_zip_slot is not None:
                             with _auto_zip_slot:
@@ -23523,6 +23652,15 @@ def show_auto_page(with_slump: bool = False) -> None:
                 else:
                     st.warning(f"⚠️ {_push_msg}")
             st.stop()
+
+        # 通常の⑧（ローカル・ドライランでない）は独立した作業フォルダで生成し、最後に出力フォルダへ公開する。
+        # 前回の画像を読み込んだり連番外しで上書きしたりしないため、初回（一覧が無いフォルダ）でも今回の画像は正しい。
+        _out_final_dir = None
+        if not _IS_CLOUD and not _slv_dry:
+            _out_final_dir = output_dir
+            output_dir = os.path.join(_run_tmpdir, dir_stem)
+            narabi_dir = os.path.join(output_dir, "並び画像")
+            os.makedirs(output_dir, exist_ok=True)
 
         log_lines: list[str] = []
         recommended_exclusion_logs: list[str] = []
@@ -25284,7 +25422,7 @@ def show_auto_page(with_slump: bool = False) -> None:
         # ── 生成ファイル一覧 ──────────────────────────────────────────
         st.markdown("### 生成されたファイル")
         if not _IS_CLOUD:
-            st.info(f"📁 `{output_dir}`")
+            st.info(f"📁 `{_out_final_dir or output_dir}`")
         if os.path.isdir(output_dir):
             imgs = sorted(
                 f for f in os.listdir(output_dir)
@@ -25500,10 +25638,18 @@ def show_auto_page(with_slump: bool = False) -> None:
             if _slv_dry:
                 _slv_dry_finish(store, _run_tmpdir)
 
+            # ── 作業フォルダの生成物を出力フォルダへ公開（前回の公開分だけを整理）──
+            if _out_final_dir:
+                _pub_rm, _pub_n, _pub_warn = _out_publish(output_dir, _out_final_dir)
+                if _pub_warn:
+                    st.warning(f"⚠️ {_pub_warn}")
+                if _pub_rm:
+                    st.caption(f"🗑️ 前回の生成ファイルを {len(_pub_rm)} 件整理しました（手置きのファイルは残しています）")
+                output_dir = _out_final_dir
             # ── ZIPデータをセッションに保存（ボタン直下スロットへ後で表示）──
             if os.path.isdir(output_dir):
                 try:
-                    _zip_data = _make_zip_bytes(output_dir)
+                    _zip_data = _make_zip_bytes(output_dir, exclude=_OUT_EXCLUDE)
                     if _IS_CLOUD:
                         st.session_state[f"_auto_zip_data_{store}"] = _zip_data
                         st.session_state[f"_auto_zip_stem_{store}"] = dir_stem

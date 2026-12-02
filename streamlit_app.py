@@ -24849,10 +24849,16 @@ def show_auto_page(with_slump: bool = False) -> None:
                 # 消さないと下の連番外しで前回分が今回分を上書きし、スランプが二重に合成される。
                 # 2026-12-02：「その他」グループの店舗（_group なし＝YG用・スロバース用・マルハン大山を除く）
                 # × other_slump にも同じ処理を使う（⑦の再実行でパネルとスランプが重なっていたため）。
+                # 2026-12-02：YG用（_group=yg）× other_slump と、エスパスのスランプ付き
+                # （既存エスパス店舗 × auto_slump / auto_slump2。モグ玄の別入口は除く）にも同じ処理を使う。
+                _sv_pg = st.session_state.get("page")
                 if with_slump and (_sloverse_slump_on() or (
-                        st.session_state.get("page") == "other_slump"
+                        _sv_pg == "other_slump"
                         and _is_other_store(store)
-                        and not _other_store_cfg(store).get("_group"))):
+                        and not _other_store_cfg(store).get("_group")) or (
+                        _sv_pg == "other_slump" and _is_yg_store(store)) or (
+                        _sv_pg in ("auto_slump", "auto_slump2")
+                        and store in STORES and store not in _STORE_DATA_ALIAS)):
                     _now_sv = set(os.listdir(output_dir))
                     for _f_sv in sorted(_now_sv):
                         _m_sv = re.fullmatch(r"(?:\d{2}_)?(.+)_side\.jpg", _f_sv)

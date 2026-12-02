@@ -752,6 +752,15 @@ def _other_realtime_on(store: str) -> bool:
     return _is_other_store(store) and bool(_other_store_cfg(store).get("realtime"))
 
 
+def _other_sg_auto(store: str) -> bool:
+    """「その他」店舗で、⓪の取得（日付変更時の自動取得を含む）を slotterguild.com だけにするか。
+    設定 auto_fetch_source == "slotterguild" かつ slotterguild の hall_id がある店舗だけ True。
+    Pision確定・速報が使えない店舗用（ウエスタン環七南葛西）。既存店舗は False で従来どおり。"""
+    return (_is_other_store(store)
+            and _other_store_cfg(store).get("auto_fetch_source") == "slotterguild"
+            and _other_sg_hall_id(store) is not None)
+
+
 def _other_sg_hall_id(store: str) -> "int | None":
     """「その他」店舗の slotterguild hall_id（設定 slotterguild が整数のときのみ）。
 
@@ -788,7 +797,9 @@ _SLUMP_PANEL_STORES: "frozenset[str]" = frozenset({"BEAM新井薬師", "ラ・�
     # 2026-11-27 「その他」へ追加した9店舗（内部キー。YG用・スロバース用と同名の4店舗は「（その他）」付き）
     "ラ・カータ大宮駅前（その他）", "ラ・カータ浦和（その他）", "BIGディッパー新橋1号店（その他）",
     "BIGディッパー新橋2号店", "BIGディッパー戸越銀座（その他）", "パラッツォ三郷中央",
-    "パラッツォ馬橋駅前", "SAP日野", "SAP立川"})
+    "パラッツォ馬橋駅前", "SAP日野", "SAP立川",
+    # 2026-12-02 「その他」へ追加（内部キー＝正式名。slotterguild 245）
+    "ウエスタン環七南葛西"})
 
 
 def _slump_panel_on(store: str) -> bool:
@@ -18117,6 +18128,9 @@ def show_auto_page(with_slump: bool = False) -> None:
                     _tb_is_rt = False
                     if not _sg_enabled(store):
                         st.caption("確定データのみ対応です（速報・slotterguild.com は未対応）。")
+                    elif _other_sg_auto(store):
+                        st.caption("slotterguild.com から取得します（確定データのみ・速報は未対応）。"
+                                   "日付を変えると自動で取得します。")
                     else:
                         st.caption("確定データのみ対応です（速報は未対応）。")
             else:
@@ -18201,6 +18215,13 @@ def show_auto_page(with_slump: bool = False) -> None:
                     _do_rt_existing = st.button("📂 既存のデータを取得", key=f"auto_tb_rt_existing_{store}",
                                                 use_container_width=True,
                                                 help="新しい収集を開始せず、過去に取得済みの直近データを読み込みます。")
+            elif with_slump and _other_sg_auto(store) and not _is_kabupa_pg:
+                # 取得元を slotterguild.com だけにする「その他」店舗（Pision確定・速報が使えない店舗）。
+                # Pisionボタンは出さない（押しても取得できないため）。キーは既存の SG ボタンと同じ。
+                _tb_refetch  = False
+                _do_sg_fetch = st.button("🌐 サイトから取得", key=f"auto_tb_sg_{store}",
+                                         use_container_width=True,
+                                         help="slotterguild.com の公開データから取得します（確定データのみ）。")
             elif with_slump and _sg_enabled(store) and not _is_kabupa_pg:
                 # ★新宿歌舞伎町のかぶぱ（auto_slump）には出さない（auto_slump2 だけ）。
                 # スランプ付き結果ポスト用（auto_slump / auto_slump2）の確定データのみ。
@@ -18221,6 +18242,12 @@ def show_auto_page(with_slump: bool = False) -> None:
             _tb_seen = st.session_state.get(_tb_seen_key)
             _tb_date_changed = (not _tb_is_rt) and _tb_seen is not None and _tb_seen != _tb_date_str
             st.session_state[_tb_seen_key] = _tb_date_str
+            # slotterguild 専用の「その他」店舗は、日付変更時の自動取得も slotterguild.com から行う
+            # （Pision確定へは問い合わせない）。既存店舗は _other_sg_auto() が False なので従来どおり。
+            if (_tb_date_changed and with_slump and not _is_kabupa_pg
+                    and _other_sg_auto(store)):
+                _do_sg_fetch     = True
+                _tb_date_changed = False
 
             def _save_rt_items_to_session(items: list) -> None:
                 """速報 items を変換・セッション保存する共通処理。"""

@@ -758,3 +758,58 @@ URLの `page=` に**現在存在しない値**が入ると：
 - ⑧「behind>0 なら自動 merge/rebase せず停止」の安全思想は維持
 - `36d25db` 以降、**`機種名変換.xlsx` のローカル同期だけ**、`ahead=0` ＋ `behind>0` ＋ ff-only 可能 ＋ 安全再確認成功 のときに fast-forward のみ許可する後発例外
 - ⑨（ahead>0 停止）・⑬（差分判定より前に ahead 判定）・⑭（分岐は自動解決しない）・㉑の非回帰項目は維持。通常 merge／rebase は引き続き禁止
+
+---
+
+## 【正式仕様・後発】ローカル起動時の自動pull（`_git_auto_pull`）：pull が失敗しても退避した保存データを作業ツリーへ戻す（2026-12-02・`7093060`）
+
+**正式仕様。巻き戻し禁止。**対象は**ローカル（8501）の `_git_auto_pull()` だけ**（`main()` からセッションごとに1回・`_IS_CLOUD` では呼ばれない）。`_git_auto_push()`・自動commit／push の仕様・Cloud の Contents API 経路・保存JSONの構造は変えていない。
+
+### A. 事故と原因（2026-12-02 14:58:58）
+
+- 旧実装は「`git stash` → `git pull --rebase origin main`（`check=True`）→ 成功時だけ `git stash pop`」。
+- pull が失敗すると例外処理へ飛び、**pop されないまま未コミットの `article_page_inputs.json`（新宿歌舞伎町の記事用②の2行）が stash に取り残された**（作業ツリーは HEAD の版に戻った）。失敗の原因（通信か同時実行か）は特定できていない。
+- 同じ実装には次の問題もあった（合成リポジトリで再現）：
+  - `pop` は stash@{0} を戻すだけなので、同時に別の処理が stash を積むと他人の stash を戻してしまう
+  - rebase の途中で止まると、その状態のまま残る
+  - pull 成功時でも、Cloud 側と同じ行を変更していると pop が **JSON に競合記号を書き込み、JSON が壊れる**
+- 取り残された分は stash `f547a66895340cc433cdf47a0e50281b2a8fca90` から `git stash apply`（commit ID 指定・pop なし）で手動復元済み。この stash はバックアップとして残している（削除はユーザー判断）。
+
+### B. 正式な動作（`7093060`・`streamlit_app.py` +83/−9）
+
+1. 未コミット変更を `git stash push -m "guild-auto-pull <乱数ID>"` で退避し、一覧からこの印で**今回の stash の commit ID を特定**（stash@{0} などの番号に頼らない）
+2. `git pull --rebase origin main` を実行（check なし）
+3. 失敗時、`rebase-merge` / `rebase-apply` が残っていれば `git rebase --abort` で pull 前へ戻す
+4. **成功・失敗のどちらでも**、専用補助関数 `_git_auto_pull_restore(commit ID)` で今回の stash だけを戻す：
+   - 退避ファイルの一覧は `git diff --name-only -z`（日本語パスも正しく扱う）
+   - 作業ツリーの同じファイルに新しい変更がある → **戻さない**（上書きしない）
+   - `git merge-tree --write-tree` で**競合を事前判定**（作業ツリー・index・ref は変えない）→ 競合するなら**戻さない**（JSON に競合記号を書かない）
+   - `git stash apply <commit ID>` のあと、各ファイルの blob が merge 結果と一致することを確認
+   - 確認できたときだけ、**その commit ID の stash だけ**を一覧から外す（番号は直前に引き直して照合）
+   - 戻せない・確認できないときは stash を残し、commit ID を含む警告を返す（呼び出し元の既存 toast で表示）
+5. 戻り値 `(ok, msg)` と呼び出し元は従来どおり。`git reset --hard`・`git clean`・無条件の `pop`・既存 stash の削除は使わない
+
+### C. 検証
+
+- **合成リポジトリ**（bare リモート＋clone・合成JSON：article／auto／work_progress／`store_settings/テスト店舗.json`）で新旧を比較：
+  - ① 未コミットあり＋pull成功：旧○ 新○
+  - ②⑥ pull失敗（接続できないリモート）：**旧×（stash に取り残し） 新○（作業ツリーへ復元・stash 残りなし）**
+  - ③ 既存 stash 3件＋pull失敗：**旧× 新○**（既存3件はそのまま）
+  - ④ Cloud が同じ行を変更：**旧×（JSON が競合記号で壊れる） 新○**（JSON 正常・退避分は stash に保持して警告）
+  - ⑤ 変更なし＋pull失敗：旧○ 新○（stash 操作なし）
+  - ⑦ pull成功＋同じファイルの別の行を変更：旧○ 新○（両方残る）
+  - R rebase の途中で失敗：**旧×（rebase 途中のまま） 新○**（abort して HEAD 元通り・復元）
+  - ⑧a 途中で別の処理が stash を積む：新○（自分の分だけ戻して外す・他は残る）
+  - ⑧b 2プロセス同時実行：新○（片方の pull は失敗するがデータは作業ツリーに復元・JSON 正常）
+  - ⑨ stash 後に同じファイルへ新しい書き込み：新○（新しい書き込みを残し、退避分は stash に保持）
+  - 新実装は全10ケース合格、旧実装は②③④Rの4ケース不合格
+- **本体8501（反映後）**：画面を開いて自動pullが2回動作（15:57:04・15:57:12）。未コミットの `article_page_inputs.json` は維持（SHA256 不変）、stash 一覧（8件・`f547a66` を含む）は作業前と同一、`guild-auto-pull` の stash 残りなし、例外・toast なし
+- **実際の GitHub での pull 失敗・競合・通信障害は再現していない**（合成リポジトリの結果を根拠とする）
+
+### D. 禁止事項
+
+1. 今回の stash を番号（stash@{0}）で扱う実装に戻さない／無条件の `git stash pop` に戻さない
+2. 競合の事前判定（`merge-tree`）を外して `apply` しない（JSON に競合記号を書き込まない）
+3. 戻せたことを確認する前に stash を外さない／他の stash を操作しない
+4. `git reset --hard`・`git clean` などで作業ツリーを強制的に戻さない
+5. `_git_auto_push()` や Cloud の同期経路へ本対応を広げない（別承認）

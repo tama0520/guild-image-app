@@ -6303,26 +6303,100 @@ def _github_push_file(content_str: str, repo_path: str = "weekly_items.json",
         return False, f"同期失敗: {e}"
 
 
-def _git_auto_pull() -> tuple[bool, str]:
-    """ローカル環境専用: 起動時にgit pull --rebaseでリモートの変更を取り込む。"""
+def _git_auto_pull_restore(stash_sha: "str | None") -> "tuple[bool, str]":
+    """_git_auto_pull 専用：今回の自動pullで作った stash（commit ID 指定）だけを作業ツリーへ戻す。
+
+    - stash@{0} などの番号ではなく commit ID で扱う（他の処理・既存の stash に触れない）
+    - 戻す前に `git merge-tree --write-tree` で競合しないことを確かめる（作業ツリーは触らない）
+    - 対象ファイルに今回の stash 以外の変更が作業ツリーにあるときは上書きしない
+    - 競合しそう・戻せなかったときは stash を残して警告する（JSON に競合記号を書かない）
+    - 戻せたことを確かめてから、その commit ID の stash だけを一覧から外す
+    戻り値: (戻せたか, メッセージ)。stash_sha が None なら何もしない。"""
     import subprocess
+
+    def _git(*args):
+        return subprocess.run(["git", *args], cwd=BASE_DIR, capture_output=True)
+
+    def _out(r):
+        return (r.stdout or b"").decode("utf-8", errors="replace").strip()
+
+    if not stash_sha:
+        return True, ""
+    _keep = f"（退避データは stash {stash_sha[:10]} に残しています）"
+    # -z：日本語などのパスを引用符・エスケープなしで受け取る
+    _files = [_f for _f in (_git("diff", "--name-only", "-z", f"{stash_sha}^1", stash_sha).stdout or b"")
+              .decode("utf-8", errors="replace").split("\0") if _f]
+    if not _files:
+        return False, f"退避内容を確認できませんでした{_keep}"
+    # 作業ツリーに同じファイルの別の変更があれば上書きしない
+    if _git("diff", "--quiet", "HEAD", "--", *_files).returncode != 0:
+        return False, f"作業ツリーに新しい変更があるため自動で戻していません{_keep}"
+    # 競合の事前判定（作業ツリー・index・ref は変更しない）
+    _mt = _git("merge-tree", "--write-tree", f"--merge-base={stash_sha}^1", "HEAD", stash_sha)
+    if _mt.returncode != 0:
+        return False, f"取り込んだ変更と退避データが競合するため自動で戻していません{_keep}"
+    _ap = _git("stash", "apply", stash_sha)
+    if _ap.returncode != 0:
+        return False, f"退避データを戻せませんでした{_keep}"
+    # 戻せたことを確認：対象ファイルが merge-tree の結果と一致するか
+    _tree = _out(_mt).splitlines()[0] if _out(_mt) else ""
+    for _f in _files:
+        _want = _out(_git("rev-parse", f"{_tree}:{_f}")) if _tree else ""
+        _have = _out(_git("hash-object", "--", _f))
+        if not _want or _want != _have:
+            return False, f"戻した内容を確認できませんでした（{_f}）{_keep}"
+    # 一覧から外すのは、この commit ID の stash だけ（番号は直前に引き直して照合）
+    _list = _out(_git("stash", "list", "--format=%H")).splitlines()
+    if stash_sha in _list:
+        _git("stash", "drop", f"stash@{{{_list.index(stash_sha)}}}")
+    return True, ""
+
+
+def _git_auto_pull() -> tuple[bool, str]:
+    """ローカル環境専用: 起動時にgit pull --rebaseでリモートの変更を取り込む。
+
+    未コミットの保存データは stash で退避し、pull の成功・失敗にかかわらず
+    今回作った stash だけを _git_auto_pull_restore() で作業ツリーへ戻す。
+    pull が rebase の途中で止まったときは `git rebase --abort` で pull 前に戻してから戻す。"""
+    import subprocess
+    import uuid
+    _tag = f"guild-auto-pull {uuid.uuid4().hex}"
+    stash_sha = None
     try:
-        # 未コミット変更があっても pull できるよう stash で退避
+        # 未コミット変更があっても pull できるよう stash で退避（今回の分を識別できるよう印を付ける）
         stash_r = subprocess.run(
-            ["git", "stash"],
+            ["git", "stash", "push", "-m", _tag],
             cwd=BASE_DIR, capture_output=True,
         )
-        stashed = b"No local changes" not in stash_r.stdout and stash_r.returncode == 0
+        if stash_r.returncode == 0 and b"No local changes" not in stash_r.stdout:
+            _ls = subprocess.run(["git", "stash", "list", "--format=%H %gs"],
+                                 cwd=BASE_DIR, capture_output=True)
+            for _ln in (_ls.stdout or b"").decode("utf-8", errors="replace").splitlines():
+                _sha, _, _msg = _ln.partition(" ")
+                if _msg.endswith(_tag):
+                    stash_sha = _sha
+                    break
         r = subprocess.run(
             ["git", "pull", "--rebase", "origin", "main"],
-            cwd=BASE_DIR, capture_output=True, check=True,
+            cwd=BASE_DIR, capture_output=True,
         )
-        if stashed:
-            subprocess.run(["git", "stash", "pop"], cwd=BASE_DIR, capture_output=True)
+        if r.returncode != 0:
+            err = (r.stderr or b"").decode("utf-8", errors="replace").strip()
+            # rebase の途中で止まっていたら pull 前の状態へ戻す
+            _gd = subprocess.run(["git", "rev-parse", "--git-dir"], cwd=BASE_DIR, capture_output=True)
+            _gdir = os.path.join(BASE_DIR, (_gd.stdout or b"").decode("utf-8", errors="replace").strip())
+            if any(os.path.isdir(os.path.join(_gdir, _d)) for _d in ("rebase-merge", "rebase-apply")):
+                subprocess.run(["git", "rebase", "--abort"], cwd=BASE_DIR, capture_output=True)
+            _ok_r, _msg_r = _git_auto_pull_restore(stash_sha)
+            return False, (err or "git pull に失敗しました") + ("" if _ok_r else f"／{_msg_r}")
+        _ok_r, _msg_r = _git_auto_pull_restore(stash_sha)
         msg = r.stdout.decode("utf-8", errors="replace").strip()
+        if not _ok_r:
+            return False, f"pull は完了しましたが、{_msg_r}"
         return True, msg or "Already up to date."
-    except subprocess.CalledProcessError as e:
-        return False, e.stderr.decode("utf-8", errors="replace").strip()
+    except Exception as e:
+        _ok_r, _msg_r = _git_auto_pull_restore(stash_sha) if stash_sha else (True, "")
+        return False, f"{e}" + ("" if _ok_r else f"／{_msg_r}")
 
 
 def _git_auto_push(label: str = "auto") -> tuple[bool, str]:

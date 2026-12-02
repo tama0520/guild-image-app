@@ -4356,6 +4356,10 @@ _WP_BLOG_FROM: "tuple[int, int, int]" = (2026, 11, 1)
 # 作業日がこの日以降のブログは、担当を前日（＝ブログの対象日 D−1）の⑥の行の色で決める（前日の担当がその結果のブログを翌日に書く）。
 # それより前の作業日は従来どおり作業日 D の⑥の色（完了済みの履歴・担当を変えない）。色が担当色でなければブログは作らない。
 _WP_BLOG_PREV_FROM: "tuple[int, int, int]" = (2026, 12, 1)
+# 予定表の日付（＝メッセージに出る対象日）がこの日以降のエラー・警告は表示しない（この日以降の業務は別アプリ
+# work-today-app（8520）へ移行）。作業の抽出・担当・件数・完了状態は変えない。日付が特定できないもの
+# （シートが無い・見出しのずれ・追加店舗の行が無い・取得失敗など）は従来どおり表示する。
+_WP_MSG_HIDE_FROM: "tuple[int, int, int]" = (2026, 12, 15)
 # 「本日の仕事」の表示だけの店舗名（作業の抽出・完了キー・他機能の店舗名は変えない）
 _WP_STORE_DISPLAY: "dict[str, str]" = {"新宿歌舞伎町": "歌舞伎町"}
 # ①のローテを作らない店舗（①は 事前／結果 と、その OC 複製だけ）。作業日が開始日以降だけ
@@ -4609,6 +4613,8 @@ def _wp_tasks_for(work_date) -> dict:
     _need = sorted({(d.year, d.month) for d in
                     (work_date - _dt.timedelta(days=1), work_date, work_date + _dt.timedelta(days=1))})
     _errors, _warnings = [], []
+    # errors / warnings と同じ並びで、そのメッセージの対象日（予定表の日付）。特定できないものは None
+    _err_dates, _warn_dates = [], []
     _assign: dict = {}          # (店舗, date) -> [(区分, 担当, 行)]
     _blog_who: dict = {}        # (店舗, date) -> ブログ担当
     _loaded = set()
@@ -4619,6 +4625,7 @@ def _wp_tasks_for(work_date) -> dict:
         _res = _wp_month_schedule(_y, _m)
         if not _res["ok"]:
             _errors.append(_res["error"])
+            _err_dates.append(None)
             continue
         _loaded.add((_y, _m))
         for _s, _d, _cat, _who, _r in _res["cells"]:
@@ -4636,8 +4643,10 @@ def _wp_tasks_for(work_date) -> dict:
                                  "（事前は前日の担当で表示・このセルの他の作業は表示していません）")
             else:
                 _warnings.append(f"担当色を判定できないセル: {_bad}")
+            _warn_dates.append(_dt.date(_y, _m, _nc[1]) if _nc else None)
         for _ms in _res.get("missing", []):
             _warnings.append(f"{_y}/{_m} 追加店舗を読めません: {_ms}")
+            _warn_dates.append(None)
     _tasks, _seen = [], set()
     _cat2_self = min(work_date, _wp_today()) >= _dt.date(*_WP_CAT2_SELF_FROM)
     _order = sorted(_assign.keys(), key=lambda k: (k[1], min(r for _, _, r in _assign[k])))
@@ -4680,6 +4689,7 @@ def _wp_tasks_for(work_date) -> dict:
                                 else f"{_prev.month}/{_prev.day}の{_s}{_cat}・{_fs}{_fc}がどちらも空欄のため")
                         _errors.append(f"{_s} {_d.month}/{_d.day}分の{_kind}の担当者を決められません"
                                        f"（{_why}）。")
+                        _err_dates.append(_d)
                         continue
                     _person = _p[0]
                 elif _kind == "事前" and _s in _pre_prev:
@@ -4716,7 +4726,17 @@ def _wp_tasks_for(work_date) -> dict:
             _blog_tasks.append({"work_date": work_date, "target_date": _td, "store": _s,
                                 "cat": "", "kind": _WP_BLOG_KIND, "person": _who, "key": _key})
     return {"tasks": _wp_add_oc_tasks(_tasks, work_date) + _blog_tasks,
-            "errors": _errors, "warnings": _warnings}
+            "errors": _errors, "warnings": _warnings,
+            "error_dates": _err_dates, "warning_dates": _warn_dates}
+
+
+def _wp_shown_msgs(msgs: list, dates) -> list:
+    """表示するエラー・警告だけを返す。対象日が _WP_MSG_HIDE_FROM 以降のものだけ除く（日付不明は残す）。"""
+    import datetime as _dt
+    _from = _dt.date(*_WP_MSG_HIDE_FROM)
+    _ds = list(dates or [])
+    _ds += [None] * (len(msgs) - len(_ds))
+    return [m for m, d in zip(msgs, _ds) if d is None or d < _from]
 
 
 def _wp_read_file() -> dict:
@@ -5011,17 +5031,20 @@ def _wp_section_body() -> None:
     except Exception as e:
         st.error(f"❌ 予定表を読み込めませんでした: {type(e).__name__}")
         return
-    for _e in _res["errors"]:
+    # 対象日が 2026-12-15 以降のエラー・警告は表示しない（8520 へ移行・作業の表示は変えない）
+    _errs = _wp_shown_msgs(_res["errors"], _res.get("error_dates"))
+    _warns = _wp_shown_msgs(_res["warnings"], _res.get("warning_dates"))
+    for _e in _errs:
         st.error(f"❌ {_e}（取得できた分の作業だけを表示しています）")
 
     def _wp_show_warnings():
         # 担当色の警告一覧は担当別の一覧の下に出す（スマホで一覧が先に見えるように・内容と順は従来どおり）
-        for _w in _res["warnings"]:
+        for _w in _warns:
             st.warning(f"⚠️ {_w}" + ("" if "表示していません" in _w else "（このセルの作業は表示していません）"))
 
     _tasks = _res["tasks"]
     if not _tasks:
-        if not _res["errors"]:
+        if not _errs:
             st.info("この日の対象作業はありません")
         _wp_show_warnings()
         return

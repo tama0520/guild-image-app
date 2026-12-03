@@ -298,14 +298,18 @@ def make_background(w: int, h: int, occupied=()) -> Image.Image:
     return canvas
 
 
-def render_frame(geom: dict, images: dict) -> Image.Image:
+def render_frame(geom: dict, images: dict, plain: bool = False) -> Image.Image:
     """等倍で貼り合わせてから、必要なときだけ完成画像全体を一括縮小する。
-    地は make_background()（余白・隙間に見える部分だけ。素材の中身には重ねない）。"""
+    地は make_background()（余白・隙間に見える部分だけ。素材の中身には重ねない）。
+    plain=True のときは地を白（BG）一色にする（4店舗追加分のX投稿用画像。スロバース用は従来どおり）。"""
     # 背景は出力の大きさで描いてから等倍キャンバスへ合わせる（一括縮小後に線の太さ・光が同じ見え方になるように）
     _f = geom["width"] / float(geom["native_w"])
     _occ = [(int(x * _f), int(y * _f), int(round((x + w) * _f)), int(round((y + h) * _f)))
             for _i, x, y, w, h in geom["place"]]
-    canvas = make_background(geom["width"], geom["height"], _occ)
+    if plain:
+        canvas = Image.new("RGB", (geom["native_w"], geom["native_h"]), BG)
+    else:
+        canvas = make_background(geom["width"], geom["height"], _occ)
     if canvas.size != (geom["native_w"], geom["native_h"]):
         canvas = canvas.resize((geom["native_w"], geom["native_h"]), Image.BICUBIC)
     for i, x, y, w, h in geom["place"]:

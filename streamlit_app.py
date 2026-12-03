@@ -11392,15 +11392,16 @@ def _xpost_frame_jpegs(store: str, layout: dict, imgs: dict, sizes: dict) -> lis
     import xpost_layout as _xl
     cache = st.session_state.setdefault(f"_xpost_render_{store}", {})
     _sig_all = tuple((i, id(imgs[i])) for i in _xl.placed_ids(layout))
+    _plain = _xpost_add_mode(store)       # 4店舗追加分だけ余白の地を白（スロバース用は近未来背景のまま）
     out = []
     for _fi, _fr in enumerate(layout["frames"]):
         _g = _xl.plan_frame(_fr["cols"], sizes)
         if _g is None:
             continue
         _ck = (json.dumps(_fr, ensure_ascii=False, sort_keys=True), _sig_all,
-               getattr(_xl, "RENDER_VERSION", ""))
+               getattr(_xl, "RENDER_VERSION", "") + ("|plain" if _plain else ""))
         if _ck not in cache:
-            _img = _xl.render_frame(_g, imgs)
+            _img = _xl.render_frame(_g, imgs, plain=_plain)
             if len(cache) > 12:
                 cache.clear()
             cache[_ck] = _xl.encode_jpeg(_img)
@@ -12418,7 +12419,7 @@ def _xpost_finalize_add(store: str, output_dir: str, final_dir: str, excel_name:
             if _g is None:
                 continue
             _n += 1
-            _data, _q = _xl.encode_jpeg(_xl.render_frame(_g, imgs))
+            _data, _q = _xl.encode_jpeg(_xl.render_frame(_g, imgs, plain=True))
             _tp = os.path.join(output_dir, f"_xpost_tmp_{_n}.jpg")
             with open(_tp, "wb") as _fh:
                 _fh.write(_data)

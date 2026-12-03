@@ -92,6 +92,16 @@
       "side": true,
       "image_types": ["全台データ画像", "高配分データ画像", "末尾画像", "その他の優秀台画像"]
     },
+    "ウエスタン環七南葛西": {
+      "display_name": "ウエスタン環七南葛西",
+      "pision_hall_id": "211",
+      "slotterguild": 245,
+      "auto_fetch_source": "slotterguild",
+      "realtime": false,
+      "panel": true,
+      "side": true,
+      "image_types": ["全台データ画像", "高配分データ画像", "末尾画像", "その他の優秀台画像"]
+    },
     "SAP日野": {
       "display_name": "SAP日野",
       "pision_hall_id": "856",
@@ -105,16 +115,6 @@
       "display_name": "SAP立川",
       "pision_hall_id": "3742",
       "slotterguild": false,
-      "realtime": false,
-      "panel": true,
-      "side": true,
-      "image_types": ["全台データ画像", "高配分データ画像", "末尾画像", "その他の優秀台画像"]
-    },
-    "ウエスタン環七南葛西": {
-      "display_name": "ウエスタン環七南葛西",
-      "pision_hall_id": "211",
-      "slotterguild": 245,
-      "auto_fetch_source": "slotterguild",
       "realtime": false,
       "panel": true,
       "side": true,

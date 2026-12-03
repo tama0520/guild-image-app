@@ -19530,7 +19530,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                 _sue_previews = st.session_state.get(_sue_prev_key)
                 if _sue_previews is None:
                     if uploaded is not None:
-                        if st.button("🔍 プレビュー生成", key="sue_preview_btn", use_container_width=True):
+                        if st.button("🔍 自動でプレビュー作成", key="sue_preview_btn", use_container_width=True):
                             with st.spinner("末尾画像のプレビュー生成中..."):
                                 _sue_bans_pv: dict[str, list[int]] = {}
                                 _sue_src_pv:  dict[str, dict]      = {}
@@ -19716,7 +19716,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                 _jsue_previews = st.session_state.get(_jsue_prev_key)
                 if _jsue_previews is None:
                     if uploaded is not None:
-                        if st.button("🔍 プレビュー生成（ジャグラー末尾）", key="jug_sue_preview_btn", use_container_width=True):
+                        if st.button("🔍 自動でプレビュー作成（ジャグラー末尾）", key="jug_sue_preview_btn", use_container_width=True):
                             with st.spinner("ジャグラー末尾画像のプレビュー生成中..."):
                                 _jsue_bans_pv: dict[str, list[int]] = {}
                                 _jsue_src_pv:  dict[str, dict]      = {}
@@ -20230,7 +20230,7 @@ def show_auto_page(with_slump: bool = False) -> None:
             else:
                 _mc1, _mc2 = st.columns(2)
                 with _mc1:
-                    _full_prev_btn = st.button("🔍 プレビュー生成", key="auto_preview_btn", use_container_width=True)
+                    _full_prev_btn = st.button("🔍 自動でプレビュー作成", key="auto_preview_btn", use_container_width=True)
                 with _mc2:
                     _manual_prev_btn = st.button("📝 記入部分のみプレビュー作成", key="manual_only_preview_btn", use_container_width=True)
             if _full_prev_btn or _unit_regen:
@@ -27270,7 +27270,7 @@ def show_auto_article_page() -> None:
             if _art_auto_previews is None:
                 _apbc1, _apbc2 = st.columns(2)
                 with _apbc1:
-                    _art_full_btn = st.button("🔍 プレビュー生成", key="art_preview_btn", use_container_width=True)
+                    _art_full_btn = st.button("🔍 自動でプレビュー作成", key="art_preview_btn", use_container_width=True)
                 with _apbc2:
                     _art_manual_btn = st.button("📝 記入部分のみプレビュー作成", key="art_manual_preview_btn", use_container_width=True)
             if _art_full_btn or _art_manual_btn or _art_unit_regen:

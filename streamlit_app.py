@@ -11262,9 +11262,23 @@ def _xpost_is_out(fn: str) -> bool:
     return bool(_XPOST_OUT_RE.match(fn) or _XPOST_OLD_OUT_RE.match(fn))
 
 
+# 2026-12-03：エスパス通常4店舗の「📊 スランプ付き結果ポスト用」（page=auto_slump）だけにも追加（案A）。
+# エディター・素材・自動配置・確定・完成プレビュー・配置の保存キーはスロバース用と同じものを使い、
+# ⑧は「未確定でも従来どおり実行」「確定済みなら従来の画像・結果テキストに 001.jpg〜 を追加」する
+# （個別画像の移動・削除、_tmp_xpost への移動、⑧の停止はしない）。結果ポスト用・記事用・他店舗は対象外。
+_XPOST_ADD_STORES: "frozenset[str]" = frozenset({"秋葉原", "上野本館", "上野新館", "新小岩"})
+_XPOST_ADD_PAGES: "frozenset[str]" = frozenset({"auto_slump"})
+
+
+def _xpost_add_mode(store: str) -> bool:
+    """4店舗のスランプ付き結果ポスト用（追加方式）か。店舗名とページの両方で判定する。"""
+    return (store in _XPOST_ADD_STORES and not _is_sloverse_store(store)
+            and st.session_state.get("page") in _XPOST_ADD_PAGES)
+
+
 def _xpost_on(store: str) -> bool:
-    """X投稿用の画像結合を使う店舗か（スロバース用の全店舗。YG・モグ玄・記事用・エスパス各店舗は対象外）。"""
-    return _is_sloverse_store(store)
+    """X投稿用の画像結合を使う店舗か（スロバース用の全店舗＋_xpost_add_mode の4店舗×スランプ付き）。"""
+    return _is_sloverse_store(store) or _xpost_add_mode(store)
 
 
 def _xpost_mode(store: str, with_slump: bool) -> str:
@@ -11952,7 +11966,8 @@ def _slv_ai_panel(store: str, excel_name: str, with_slump: bool, exec_label: str
 
 
 @st.fragment
-def _xpost_editor(store: str, excel_name: str, with_slump: bool, exec_label: str = "") -> None:
+def _xpost_editor(store: str, excel_name: str, with_slump: bool, exec_label: str = "",
+                  run_label: str = "") -> None:
     """⑥〜⑧の間に出す「X投稿用の画像（最大8枚）」エディター（fragment：操作でページ全体を再実行しない）。"""
     _slv_fast_restore()
     import xpost_layout as _xl
@@ -12056,9 +12071,16 @@ def _xpost_editor(store: str, excel_name: str, with_slump: bool, exec_label: str
             rec = _save(layout, confirmed=_h, keep_conf=False)
     _conf_ok = bool(_used) and rec.get("confirmed") == _h
     # 実行ステップの番号は、エディター内の実行ボタンと同じ（ページの番号から決まる・無ければ従来の⑧）
-    _xn = exec_label or "⑧"
-    if _conf_ok:
+    _xn = exec_label or run_label or "⑧"
+    _add = _xpost_add_mode(store)
+    if _conf_ok and _add:
+        st.success(f"✅ 配置は確定済みです。{_xn}で従来の画像・結果テキストに加えて、"
+                   "001〜008.jpg（使った枚数分）を出力します。")
+    elif _conf_ok:
         st.success(f"✅ 配置は確定済みです。{_xn}で 001〜008.jpg（使った枚数分）と結果テキストだけを出力します。")
+    elif _used and _add:
+        st.warning(f"⚠️ 配置が未確定です。X投稿用画像（001.jpg〜）が必要なときは、{_xn}の前に「✅ この配置で確定」を"
+                   f"押してください（未確定のままでも{_xn}は実行でき、従来の画像・結果テキストだけを出力します）。")
     elif _used:
         st.warning(f"⚠️ 配置が未確定です。{_xn}の前に「✅ この配置で確定」を押してください"
                    f"（未確定のままでは{_xn}は実行されず、出力フォルダも変わりません）。")
@@ -12074,7 +12096,9 @@ def _xpost_editor(store: str, excel_name: str, with_slump: bool, exec_label: str
                    + "、".join(i[:-9] for i in _both))
     _un = _xpost_unplaced_warn(order, imgs, layout)
     if _un and _used:
-        st.warning(f"⚠️ 未配置の素材があります（{_xn}では出力されません）：" + "、".join(meta[i]["label"] for i in _un))
+        st.warning((f"⚠️ 未配置の素材があります（X投稿用画像には入りません・個別画像は従来どおり出力します）："
+                    if _add else f"⚠️ 未配置の素材があります（{_xn}では出力されません）：")
+                   + "、".join(meta[i]["label"] for i in _un))
 
     # 完成画像はエディター右側の「完成画像プレビュー」（1〜8枚目を切り替え）で見る（下に重ねて表示しない）。
     # 50%未満まで縮小される（文字が小さくなる）ときだけ注意を出す（プレビューと同じ計算結果を使う）
@@ -12236,6 +12260,182 @@ def _xpost_finalize(store: str, output_dir: str, excel_name: str, with_slump: bo
     if _cl:
         st.caption(f"🧹 最後の⑧から{_XPOST_MATERIALS_KEEP_DAYS}日以上たったX投稿用の内部素材を片付けました：" + "、".join(_cl))
     return outs
+
+
+def _xpost_add_owned(final_dir: str) -> dict:
+    """出力フォルダの 001.jpg〜 のうち、このアプリが出したもの（生成物一覧に記録どおり＝大きさ・更新時刻が一致）。
+    戻り値: {ファイル名: [大きさ, 更新時刻ns]}。手置き・記録後に変わったファイルは含めない。"""
+    out = {}
+    for _rel, (_sz, _mt) in _out_manifest_load(final_dir).items():
+        if "/" in _rel or not _XPOST_OUT_RE.match(_rel):
+            continue
+        _fp = os.path.join(final_dir, _rel)
+        try:
+            _stt = os.stat(_fp)
+        except OSError:
+            continue
+        if os.path.isfile(_fp) and _stt.st_size == _sz and _stt.st_mtime_ns == _mt:
+            out[_rel] = [_sz, _mt]
+    return out
+
+
+def _xpost_add_manifest_update(final_dir: str, removed: list, added: list) -> "str | None":
+    """⑧📝（出力フォルダへ直接書く経路）だけ：生成物一覧の 001.jpg〜 の行を更新する（他の行は変えない）。
+    一覧が壊れているときは書かない。戻り値は警告（無ければ None）。"""
+    _mp = os.path.join(final_dir, _OUT_MANIFEST_FN)
+    _lp = _out_lock(final_dir)
+    if not _lp:
+        return "出力フォルダを他の処理が使用中のため、生成物一覧（X投稿用画像）を更新しませんでした。"
+    try:
+        _d = {"files": {}}
+        if os.path.exists(_mp):
+            try:
+                with open(_mp, encoding="utf-8") as _f:
+                    _d = json.load(_f)
+                if not isinstance(_d, dict) or not isinstance(_d.get("files", {}), dict):
+                    return "生成物一覧が読めないため、X投稿用画像を一覧に記録しませんでした。"
+            except Exception:
+                return "生成物一覧が読めないため、X投稿用画像を一覧に記録しませんでした。"
+        _files = dict(_d.get("files", {}))
+        for _fn in removed:
+            _files.pop(_fn, None)
+        for _fn in added:
+            _stt = os.stat(os.path.join(final_dir, _fn))
+            _files[_fn] = [_stt.st_size, _stt.st_mtime_ns]
+        _d["files"] = _files
+        _tmp = _mp + ".tmp"
+        with open(_tmp, "w", encoding="utf-8") as _f:
+            json.dump(_d, _f, ensure_ascii=False, indent=1)
+        if os.path.exists(_mp) and platform.system() == "Windows":
+            import ctypes
+            ctypes.windll.kernel32.SetFileAttributesW(_mp, 0x80)
+        os.replace(_tmp, _mp)
+        if platform.system() == "Windows":
+            import ctypes
+            ctypes.windll.kernel32.SetFileAttributesW(_mp, 0x02)   # 隠しファイル（従来の一覧と同じ）
+        return None
+    except Exception as _e:
+        return f"生成物一覧（X投稿用画像）の更新に失敗しました: {_e}"
+    finally:
+        try:
+            os.remove(_lp)
+        except OSError:
+            pass
+
+
+def _xpost_finalize_add(store: str, output_dir: str, final_dir: str, excel_name: str,
+                        with_slump: bool) -> "list | None":
+    """4店舗（_xpost_add_mode）の⑧の最後：確定済みの配置なら、スロバース用と同じ結合・同じJPEG・同じ名前
+    （001.jpg〜・使った枠を詰めた連番）で output_dir へ「追加」する。個別画像・結果テキストは移動も削除もしない。
+
+    output_dir: 今回の生成物があるフォルダ（⑧通常＝作業フォルダ／⑧📝・Cloud＝出力フォルダそのもの）
+    final_dir : 公開先の出力フォルダ（⑧通常は公開時に生成物一覧で前回の 001.jpg〜 が整理される）
+    前回の 001.jpg〜 は「生成物一覧に記録どおり」のものだけを置き換える（手置き・変更済みは消さない）。"""
+    import xpost_layout as _xl
+    _direct = os.path.normcase(os.path.abspath(output_dir)) == os.path.normcase(os.path.abspath(final_dir))
+    _owned = _xpost_add_owned(final_dir) if not _IS_CLOUD else {}
+    # 手置きの可能性がある 001.jpg〜（一覧に無い・記録後に変わった）は上書きしない
+    _foreign = sorted(_f for _f in os.listdir(final_dir)
+                      if _XPOST_OUT_RE.match(_f) and _f not in _owned) if os.path.isdir(final_dir) else []
+    _removed = []
+    if _direct and not _IS_CLOUD:
+        # ⑧📝：前回この機能で出した 001.jpg〜 を外す（今回の出力へ混ざらないように・確定の有無によらない）
+        for _f in sorted(_owned):
+            try:
+                os.remove(os.path.join(final_dir, _f))
+                _removed.append(_f)
+            except OSError:
+                pass
+
+    def _done(outs):
+        if _direct and not _IS_CLOUD and (_removed or outs):
+            _w = _xpost_add_manifest_update(final_dir, _removed, outs or [])
+            if _w:
+                st.warning(f"⚠️ {_w}")
+        if _removed and not outs:
+            st.caption("🗑️ 前回のX投稿用画像（" + "・".join(_removed) + "）を整理しました。")
+        return outs
+
+    key = _xpost_key(store, excel_name, with_slump)
+    rec = _xl.load_record(BASE_DIR, key)
+    lay = _xpost_enforce_last((rec or {}).get("layout"), (rec or {}).get("materials") or [])[0]
+    used = _xl.placed_ids(lay)
+    if not rec or not used:
+        st.info("ℹ️ X投稿用：配置が無いため、従来の画像・結果テキストだけを出力しました。")
+        return _done(None)
+    if rec.get("confirmed") != _xl.layout_hash(lay, {i: tuple(v) for i, v in (rec.get("sizes") or {}).items()}):
+        st.info("ℹ️ X投稿用：配置が未確定のため、従来の画像・結果テキストだけを出力しました"
+                "（X投稿用画像が必要なときは🧩で「✅ この配置で確定」してから再実行）。")
+        return _done(None)
+    # 素材は今回の生成物（スロバース用と同じ選び方：連番 NN_ を外した名前・同名が複数なら確定時と同じ寸法）
+    _rs = {i: tuple(v) for i, v in (rec.get("sizes") or {}).items()}
+    _cands: dict = {}
+    for _f in sorted(os.listdir(output_dir)):
+        _p = os.path.join(output_dir, _f)
+        if not os.path.isfile(_p) or not _f.lower().endswith((".jpg", ".jpeg", ".png")) or _xpost_is_out(_f):
+            continue
+        _cands.setdefault(_xl.bare(_f), []).append(_p)
+    files: dict = {}
+    for _b, _ps in _cands.items():
+        _hit = None
+        for _p in _ps:
+            try:
+                with Image.open(_p) as _im:
+                    if tuple(_im.size) == _rs.get(_b):
+                        _hit = _p
+            except Exception:
+                pass
+        files[_b] = _hit or _ps[-1]
+    miss = [i for i in used if i not in files]
+    if miss:
+        st.warning("⚠️ X投稿用：今回作られなかった素材があるため、X投稿用画像は作りませんでした"
+                   "（従来の画像・結果テキストは出力済み）：" + "、".join(miss))
+        return _done(None)
+    imgs, sizes = {}, {}
+    for _i in used:
+        with Image.open(files[_i]) as _im:
+            _im.load()
+            imgs[_i] = _im.copy()
+        sizes[_i] = tuple(imgs[_i].size)
+    diff = [i for i in used if tuple((rec.get("sizes") or {}).get(i, ())) != sizes[i]]
+    if diff:
+        st.warning("⚠️ X投稿用：確定時と寸法が違う素材があるため、X投稿用画像は作りませんでした"
+                   "（従来の画像・結果テキストは出力済み。プレビューを作り直して配置を確定してください）：" + "、".join(diff))
+        return _done(None)
+    _n_out = sum(1 for _fr in lay["frames"] if _xl.plan_frame(_fr["cols"], sizes) is not None)
+    _clash = [_f for _f in _foreign if int(_f[:3]) <= _n_out]
+    if _clash:
+        st.warning("⚠️ X投稿用：出力フォルダに、このアプリの記録に無い（手置き・変更済みの可能性がある）"
+                   + "・".join(_clash) + " があるため、上書きせずX投稿用画像は作りませんでした。")
+        return _done(None)
+    tmp_paths = []
+    try:
+        _n = 0
+        for _fr in lay["frames"]:
+            _g = _xl.plan_frame(_fr["cols"], sizes)
+            if _g is None:
+                continue
+            _n += 1
+            _data, _q = _xl.encode_jpeg(_xl.render_frame(_g, imgs))
+            _tp = os.path.join(output_dir, f"_xpost_tmp_{_n}.jpg")
+            with open(_tp, "wb") as _fh:
+                _fh.write(_data)
+            tmp_paths.append(_tp)
+    except Exception as _e:
+        for _tp in tmp_paths:
+            try:
+                os.remove(_tp)
+            except Exception:
+                pass
+        st.warning(f"⚠️ X投稿用画像の作成に失敗しました（従来の画像・結果テキストは出力済み）：{_e}")
+        return _done(None)
+    outs = []
+    for _n, _tp in enumerate(tmp_paths, 1):
+        _fn = _xpost_out_name(_n)
+        os.replace(_tp, os.path.join(output_dir, _fn))
+        outs.append(_fn)
+    st.success("✅ X投稿用：" + "・".join(outs) + " を追加で出力しました（従来の画像・結果テキストはそのまま）。")
+    return _done(outs)
 
 
 def _slv_head_keys(store: str) -> list[str]:
@@ -22623,7 +22823,8 @@ def show_auto_page(with_slump: bool = False) -> None:
     if uploaded is not None and _xpost_on(store):
         if _is_sloverse_store(store):
             st.session_state[f"_slv_sig_{store}"] = _slv_input_sig(store, uploaded, with_slump)
-        _xpost_editor(store, uploaded.name, with_slump, _slv_exec_lbl)
+        _xpost_editor(store, uploaded.name, with_slump, _slv_exec_lbl,
+                      run_label=(_CIRCLED_SEC[_sec_state["n"]] if _xpost_add_mode(store) else ""))
     _slv_exec_req = bool(st.session_state.pop(f"_slv_exec_req_{store}", False))
 
     # ── ⑧ 実行ボタン（常に描画・ファイル未選択時は disabled）─────────
@@ -22671,7 +22872,8 @@ def show_auto_page(with_slump: bool = False) -> None:
         # 実行時に必ず保存（on_changeが発火しなかった場合のフォールバック）
         if not _slv_dry:
             _save_auto_inputs(store)
-        if _xpost_on(store) and not _xpost_confirmed(store, uploaded.name, with_slump):
+        if (_xpost_on(store) and not _xpost_add_mode(store)
+                and not _xpost_confirmed(store, uploaded.name, with_slump)):
             # X投稿用の試験店舗：配置が未確定なら⑧を実行しない（出力フォルダを変更しない）
             _xn_run = _slv_exec_lbl or "⑧"
             st.warning(f"⚠️ X投稿用：配置が未確定のため{_xn_run}を実行しませんでした。🧩の「✅ この配置で確定」を押してから、"
@@ -23600,7 +23802,10 @@ def show_auto_page(with_slump: bool = False) -> None:
                         st.code(traceback.format_exc())
             if _slv_dry:
                 _slv_dry_finish(store, _run_tmpdir)
-            if _xpost_on(store) and os.path.isdir(output_dir):
+            if _xpost_add_mode(store) and os.path.isdir(output_dir):
+                # 4店舗：従来の出力はそのまま、確定済みなら 001.jpg〜 を追加
+                _xpost_finalize_add(store, output_dir, output_dir, uploaded.name, with_slump)
+            elif _xpost_on(store) and os.path.isdir(output_dir):
                 _xpost_finalize(store, output_dir, uploaded.name, with_slump)
             st.markdown("### 生成されたファイル")
             if not _IS_CLOUD:
@@ -25442,7 +25647,10 @@ def show_auto_page(with_slump: bool = False) -> None:
                 st.info(f"ℹ️ {_msg}")
 
         # スロバース用：確定した配置で 001.jpg〜004.jpg を作り、素材は内部へ移す
-        if result.get("ok") and _xpost_on(store) and os.path.isdir(output_dir) and not _slv_dry:
+        if result.get("ok") and _xpost_add_mode(store) and os.path.isdir(output_dir) and not _slv_dry:
+            # 4店舗：作業フォルダへ 001.jpg〜 を追加 → 従来の公開（.guild_generated.json）で出力フォルダへ
+            _xpost_finalize_add(store, output_dir, _out_final_dir or output_dir, uploaded.name, with_slump)
+        elif result.get("ok") and _xpost_on(store) and os.path.isdir(output_dir) and not _slv_dry:
             _xpost_finalize(store, output_dir, uploaded.name, with_slump)
 
         # ── 生成ファイル一覧 ──────────────────────────────────────────

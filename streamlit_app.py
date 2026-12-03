@@ -799,7 +799,9 @@ _SLUMP_PANEL_STORES: "frozenset[str]" = frozenset({"BEAM新井薬師", "ラ・�
     "BIGディッパー新橋2号店", "BIGディッパー戸越銀座（その他）", "パラッツォ三郷中央",
     "パラッツォ馬橋駅前", "SAP日野", "SAP立川",
     # 2026-12-02 「その他」へ追加（内部キー＝正式名。slotterguild 245）
-    "ウエスタン環七南葛西"})
+    "ウエスタン環七南葛西",
+    # 2026-12-03 「その他」へ追加（内部キー＝正式名。slotterguild 597）
+    "SAP北野"})
 
 
 def _slump_panel_on(store: str) -> bool:

@@ -4202,7 +4202,8 @@ _SP_MENU_BREAKPOINT = 640
 # トップの店舗／機能ボタンの並び（PC は4列で左上から、スマホは1列で上から。両方この順）。
 # "other"／"osusume_top"／"yg" は「その他」「おすすめ」「YG用」。遷移先・key は従来どおり。
 # 2026-12-03：稲毛→新小岩→新宿歌舞伎町→グレー5店舗→その他→おすすめ→YG用→スロバース用 の順に変更。
-# PC・スマホとも同じ順（モグ玄・上野新館は _TOP_HIDDEN_STORES で非表示のまま・再表示時の位置として残す）。
+# PC はこの順。スマホは「おすすめ」だけ先頭で、残りはこの順（2026-12-03 後発訂正）。
+# モグ玄・上野新館は _TOP_HIDDEN_STORES で非表示のまま・再表示時の位置として残す。
 _TOP_MENU_ORDER: "tuple[str, ...]" = (
     "モグ玄・新宿歌舞伎町", "モグ玄・新大久保", "モグ玄・上野新館", "秋葉原", "上野本館", "上野新館", "渋谷新館",
     "赤坂見附", "稲毛", "新小岩", "新宿歌舞伎町",
@@ -5155,12 +5156,12 @@ def show_store_page() -> None:
                              disabled=_t in _TOP_DISABLED_STORES):
                     _store_menu_go(_t)
 
-    # ── スマホ幅：PC と同じ順（_TOP_MENU_ORDER）を1列で（2026-12-03〜。旧：「おすすめ」を先頭） ──
+    # ── スマホ幅：「おすすめ」を先頭に、あとは PC と同じ順（_TOP_MENU_ORDER）を1列で ──
     with st.container(key="store_menu_sp"):
         # CSS はこの（PC幅では非表示の）コンテナ内に置き、PC幅のレイアウトに余白を増やさない。
         # <style> は非表示要素の中でもページ全体へ効く。
         st.markdown(_OSU_TOP_BTN_CSS + _TOP_GRAY_BTN_CSS, unsafe_allow_html=True)
-        for _t in _menu:
+        for _t in ["osusume_top"] + [_x for _x in _menu if _x != "osusume_top"]:
             _lb, _ky = _menu_lbl.get(_t, (_t, f"store_{_t}"))
             with _top_btn_box(_t, "sp_"):
                 if st.button(_lb, key=f"sp_{_ky}", use_container_width=True,

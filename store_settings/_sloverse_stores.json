@@ -190,16 +190,23 @@
       "realtime": false,
       "image_types": ["全台データ画像", "高配分データ画像", "末尾画像", "その他の優秀台画像"]
     },
-    "Super D'STATION錦糸町": {
-      "display_name": "Super D'STATION錦糸町",
-      "pision_hall_id": "594",
+    "BIGディッパー門前仲町": {
+      "display_name": "BIGディッパー門前仲町",
+      "pision_hall_id": "321",
       "slotterguild": false,
       "realtime": false,
       "image_types": ["全台データ画像", "高配分データ画像", "末尾画像", "その他の優秀台画像"]
     },
-    "BIGディッパー門前仲町": {
-      "display_name": "BIGディッパー門前仲町",
-      "pision_hall_id": "321",
+    "BIGディッパー戸越銀座": {
+      "display_name": "BIGディッパー戸越銀座",
+      "pision_hall_id": "758",
+      "slotterguild": false,
+      "realtime": false,
+      "image_types": ["全台データ画像", "高配分データ画像", "末尾画像", "その他の優秀台画像"]
+    },
+    "Super D'STATION錦糸町": {
+      "display_name": "Super D'STATION錦糸町",
+      "pision_hall_id": "594",
       "slotterguild": false,
       "realtime": false,
       "image_types": ["全台データ画像", "高配分データ画像", "末尾画像", "その他の優秀台画像"]
@@ -270,13 +277,6 @@
     "ジャラン五反田": {
       "display_name": "ジャラン五反田",
       "pision_hall_id": "127",
-      "slotterguild": false,
-      "realtime": false,
-      "image_types": ["全台データ画像", "高配分データ画像", "末尾画像", "その他の優秀台画像"]
-    },
-    "BIGディッパー戸越銀座": {
-      "display_name": "BIGディッパー戸越銀座",
-      "pision_hall_id": "758",
       "slotterguild": false,
       "realtime": false,
       "image_types": ["全台データ画像", "高配分データ画像", "末尾画像", "その他の優秀台画像"]

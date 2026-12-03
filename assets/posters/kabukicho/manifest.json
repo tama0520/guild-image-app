@@ -1,10 +1,10 @@
 {
   "1日": {
     "file": "day01.jpg",
-    "media_id": 21,
-    "source_name": "1日.jpg",
-    "sha256": "4b6daee1b622448560bf041f59112554bdb909c08c28b2dd05750aa0473c67f1",
-    "synced_at": "2026-09-24"
+    "media_id": 3785,
+    "source_name": "1日2.jpg",
+    "sha256": "c41b0203e79902b187f0a840b1ca899a879c8dbfed37dc0c02bd8108256954c4",
+    "synced_at": "2026-12-03"
   },
   "2日": {
     "file": "day02.jpg",

@@ -5368,7 +5368,27 @@ _ITYPE_BTN_HIDE: "frozenset[tuple[str, str]]" = frozenset({
     ("稲毛", "auto_slump_btn"),             # 📊 スランプ付き結果ポスト用（2026-11-10 追加）
     ("モグ玄・新宿歌舞伎町", "rote_mode_btn"),  # 📋 ローテ用（2026-11-11 追加）
     ("上野本館", "rote_mode_btn"),          # 📋 ローテ用（2026-11-12 追加）
+    ("新宿歌舞伎町", "auto_slump2_btn"),    # 📈 スランプ付き結果ポスト用（2026-12-03 追加・一時非表示。
+                                           #    モグ玄・新宿歌舞伎町は別店舗なので表示のまま）
 })
+
+
+# 非表示にしたボタンの遷移先 page へ、URL（?page=…&store=…）に残った以前の選択状態から
+# 自動で入らないようにする組（2026-12-03）。(店舗名, page) → 対応するボタンkey。
+# そのボタンが _ITYPE_BTN_HIDE にある間だけ、その店舗の機能選択画面（page=image_type）へ戻す。
+# ページ・処理・保存データ・入力値は消さない。_ITYPE_BTN_HIDE から外せば自動で元どおり開ける。
+_ITYPE_HIDDEN_PAGE_REDIRECT: "dict[tuple[str, str], str]" = {
+    ("新宿歌舞伎町", "auto_slump2"): "auto_slump2_btn",
+}
+
+
+def _redirect_hidden_itype_page() -> None:
+    """URLに残った非表示ボタンの page へ入らず、その店舗の機能選択画面へ切り替える。"""
+    _pg = st.session_state.get("page", "")
+    _st = st.session_state.get("selected_store", "")
+    _key = _ITYPE_HIDDEN_PAGE_REDIRECT.get((_st, _pg))
+    if _key and (_st, _key) in _ITYPE_BTN_HIDE:
+        _navigate("image_type")
 
 
 def _itype_btn_grid(store: str, btns: "list[tuple[str, str, str, bool]]") -> None:
@@ -5625,6 +5645,7 @@ def show_image_type_page() -> None:
             # ①かぶぱ(auto_slump)・②スランプ付き結果(auto_slump2)・③ローテ(rote)は
             # **別 page のまま一切変更しない**。記事用は auto_article として追加するだけ。
             # ローテ用・かぶぱポストの結果用は _ITYPE_BTN_HIDE で非表示（2026-11-10・ページ/処理は残す）。
+            # スランプ付き結果ポスト用も _ITYPE_BTN_HIDE で一時非表示（2026-12-03・ページ/処理/保存データは残す）。
             _itype_btn_grid(store, [
                 ("📈 スランプ付き結果ポスト用", "auto_slump2_btn", "auto_slump2", False),
                 ("📋 ローテ用", "rote_mode_btn", "rote", False),
@@ -37557,6 +37578,8 @@ def main() -> None:
 
     init_session_state()
     _sync_from_query_params()
+    # 一時非表示のメニュー（_ITYPE_HIDDEN_PAGE_REDIRECT）へURLの以前の選択状態から入らない
+    _redirect_hidden_itype_page()
 
     # ローカルのみ: 起動時に1回だけgit pullしてCloudの変更を取り込む
     if not _IS_CLOUD and not st.session_state.get("_git_pulled"):

@@ -84,3 +84,5 @@ convert_赤坂見附_20260412.py
 convert_秋葉原_20260412.py
 guild.txt
 .superpowers/
+# Cloudバックアップの復元前退避・認証失敗の記録（コンテナ内だけ）
+_cloud_backup/

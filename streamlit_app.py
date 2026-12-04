@@ -38357,6 +38357,10 @@ def main() -> None:
         show_slump_graph_page()
     elif st.session_state.page == "machine_image":
         show_machine_image_page()
+    elif st.session_state.page == "cloud_backup":
+        # 管理者専用：Cloudデータのバックアップ／選択的な復元（URL ?page=cloud_backup だけで開く・ボタンなし）
+        import cloud_backup_page as _cbp
+        _cbp.render(BASE_DIR, get_secret_value, _IS_CLOUD, set(STORES.keys()))
     else:
         # 不正な状態はトップに戻す。URL の page も store に直さないと、
         # 次の実行で _sync_from_query_params() が未知の page を再び読み込み、

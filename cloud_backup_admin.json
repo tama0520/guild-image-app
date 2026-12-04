@@ -1,0 +1,8 @@
+{
+ "format": "guild-cloud-backup-admin",
+ "version": 1,
+ "algo": "pbkdf2_sha256",
+ "iterations": 600000,
+ "salt": "eef93298eb9d0b8818327806256536da",
+ "hash": "437badf70480e2c849f00a949b97e8e879537197d0febf31a81f3dedd4fd3a9c"
+}

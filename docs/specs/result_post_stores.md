@@ -2311,3 +2311,45 @@ G数は台番一覧の回転数と同じ 50G 丸め値（`round_games`）。判�
 - ⑧・⑧📝とも `01_台番一覧.png`・`02〜04_スランプ一覧.png` は修正前と SHA256 一致（4Fブロックは台番昇順のまま）
 - 4F空欄：変更前（HEAD `a804836` の8524出力）と⑧・⑧📝の全5ファイルが SHA256 一致
 - 本体反映コードは複製と一致（出力先の行を除く）。Cloud は未確認
+
+## 【正式仕様】slotterguild.com 取得の診断ログ（[SG] 行）を追加（2026-12-04・`d3fa4d8`）
+
+**正式仕様。**Cloud で「🌐 サイトから取得」が「サイトへの接続がタイムアウトしました（20秒）。…」で失敗したとき（2026-12-03 秋葉原で発生）、**どちらのGETで・何秒後に・どの種類の例外で止まったか**を Cloud の Manage app ログから判別できるようにする。**診断ログの追加だけで、取得動作は変えていない。**
+
+### A. 対象処理
+- `_sg_get()`・`_sg_fetch_excel()`・`_sg_fetch_items()`（slotterguild.com 取得だけ。Pision 確定・速報・その他の通信は対象外）
+- 取得順序は従来どおり **① `stage=excel`（`download_dedama_s_excel`）→ ② `stage=items`（`hall_all.php`・スランプ）**。`_sg_get(query, stage, hall_id, date_str)` の追加引数はログ専用（既定値つき）
+- 同じ関数を使う全店舗（エスパス6店舗・ウエスタン環七南葛西・SAP北野・プレサス飯田橋など）に同じログが出る。店舗別ロジックは変えていない
+
+### B. 記録形式（`print` で標準出力＝Cloud のログへ）
+```
+[SG] 2026-12-04 12:31:54.084 JST START stage=excel hall=568 date=2026-12-03 host=slotterguild.com timeout=20
+[SG] 2026-12-04 12:31:54.964 JST OK stage=excel hall=568 date=2026-12-03 host=slotterguild.com status=200 elapsed=0.88s bytes=28075 redirects=0
+[SG] … JST HTTP_ERROR stage=items … status=403 elapsed=…s bytes=… redirects=0
+[SG] … JST ERROR stage=items … type=ReadTimeout cause=ReadTimeoutError elapsed=20.0xs
+```
+- 日時は JST 明記・ミリ秒まで。`stage`（excel / items）・`hall`（slotterguild の hall_id）・`date`・`host`・`status`・`elapsed`（GET 開始〜応答受信完了の秒数）・`bytes`（レスポンスサイズ）・`redirects`
+- 結果は `OK`（200）／`HTTP_ERROR`（200以外）／`ERROR`（例外）
+- 例外は**クラス名だけ**：`type=ConnectTimeout`／`type=ReadTimeout`／`type=ConnectionError`／`type=SSLError` など。内側の原因は `cause=`・`reason=` にクラス名だけ添える（例：`cause=MaxRetryError reason=ConnectTimeoutError`）
+- ログが無いことを「通信成功／失敗」の証拠として扱わない
+
+### C. 記録しないもの
+- URL全体（クエリ文字列）・HTML本文・Excelの内容・保存JSON・Cookie・認証ヘッダー・Secrets・APIキー・個人情報
+- 例外メッセージ本文（requests の例外文は URL を含むため出さない）
+
+### D. 変えていないもの
+- `_SG_TIMEOUT = 20`・`requests.get(url, timeout=_SG_TIMEOUT)` の取得条件・リトライなし・取得URL・解析処理・画面のエラー文言・日付変更時の自動取得・プレビュー／画像生成／スランプ／X投稿用画像／結果.txt／ZIP
+- ログのための追加通信なし（`bytes` は requests が受信済みの本文の長さ）
+- ログ出力（`_sg_diag`／`_sg_diag_exc`）の失敗は握り潰し、取得処理は従来どおり続く
+
+### E. 確認（.git なしの隔離複製・本体 `c499282` との比較）
+- 実取得（各GET 1回・間隔2秒）：秋葉原568 12/03（522台・差枚合計 +208,700）とウエスタン245 12/01（280台・−2,097）で、修正前と Excel の内容・items（台番・差枚・G数・BB/RB/ART・points）が完全一致。1関数あたりの通信回数は1回のまま
+- ConnectTimeout（到達不能アドレス・timeout 2秒）→ `type=ConnectTimeout`、ReadTimeout（応答しないローカルサーバー）→ `type=ReadTimeout`、ConnectionError／SSLError（モック）→ それぞれのクラス名。画面の文言は修正前と一致
+- HTTP 403／404／500／503／204（ローカルサーバー）→ `HTTP_ERROR status=…`。画面の文言は修正前と一致
+- 全ログに URL・クエリ・認証情報が含まれないことを確認。`print` が例外を出しても従来どおり `_SGError` になる
+- Cloud で実際にタイムアウトが再発したときのログはまだ取れていない（未確認）
+
+### F. 禁止事項
+1. 診断ログに URL全体・本文・認証情報・例外メッセージ本文を出さない
+2. 診断ログの追加を理由にタイムアウト値・リトライ・URL・解析・文言を変えない（変更する場合はログで原因を確認してから別途承認を得る）
+3. Pision・速報など別の取得処理へ横展開しない

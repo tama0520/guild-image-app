@@ -11463,7 +11463,23 @@ def _xpost_off_unreflected(store: str, excel_name: str) -> list:
     return sorted(_xpost_off_core(store, excel_name) ^ set(_snap))
 
 
-def _xpost_auto_layout(order: list, imgs: dict, sizes: dict) -> dict:
+# 4店舗追加分（_xpost_add_mode）の自動配置で使う「その他の優秀台」の通常画像（これ以外の「その他の優秀台」は未配置に残す）
+_XPOST_ADD_SONOTA_PREFIX = "その他の優秀台"
+_XPOST_ADD_SONOTA_AUTO = "その他の優秀台+1,000枚以上.jpg"
+
+
+def _xpost_add_auto_filter(auto: list) -> list:
+    """4店舗追加分の自動配置だけ：「その他の優秀台」は通常版・横版（_side）とも「+1,000枚以上」だけを使う。
+    +2,000枚以上・+3,000枚以上などは通常版も横版も自動配置しない（未配置の素材に残り、手動では従来どおり置ける）。
+    +1,000枚以上が無いときも代わりを置かない。通常版と横版のどちらを使うかは従来どおり
+    （_xpost_auto_order：表があれば表・横版は未配置の候補／auto_layout_slv_tall の横版ルール）。"""
+    def _base(i: str) -> str:
+        return (i[:-9] + ".jpg") if i.endswith("_side.jpg") else i
+    return [i for i in auto
+            if not (i.startswith(_XPOST_ADD_SONOTA_PREFIX) and _base(i) != _XPOST_ADD_SONOTA_AUTO)]
+
+
+def _xpost_auto_layout(order: list, imgs: dict, sizes: dict, store: str = "") -> dict:
     """自動配置（初回の自動配置と「🪄 自動配置」だけが使う）。優先順（全台系→高配分→その他）のまま
     xpost_layout.auto_layout_slv で1〜8枚目へ割り振る：1枚は基本2列・最大3列・1枚6素材まで、
     「その他の優秀台ピックアップ」は実際に使う最後の枠に単独で置く。入りきらない素材は未配置のまま。
@@ -11471,6 +11487,8 @@ def _xpost_auto_layout(order: list, imgs: dict, sizes: dict) -> dict:
     表と横版（_side）の選び方は _xpost_auto_order のまま（表があれば表・横版は未配置の候補）。"""
     import xpost_layout as _xl
     auto = _xpost_auto_order(order, imgs)
+    if store and _xpost_add_mode(store):     # 4店舗追加分だけ（スロバース用は従来どおり）
+        auto = _xpost_add_auto_filter(auto)
     # 2026-11-19：縦長（4096px近く）に詰める自動配置へ変更（長い画像どうしを並べる・2列・その他は横版優先）
     return _xl.auto_layout_slv_tall(auto, sizes, last=[i for i in auto if i.startswith(_XPOST_LAST_GROUP)])
 
@@ -11991,7 +12009,7 @@ def _xpost_editor(store: str, excel_name: str, with_slump: bool, exec_label: str
         st.session_state[rev_key] = 0
     rec = _xl.load_record(BASE_DIR, key)
     if rec is None:
-        rec = {"layout": _xpost_auto_layout(order, imgs, sizes),
+        rec = {"layout": _xpost_auto_layout(order, imgs, sizes, store),
                "materials": order, "sizes": {i: list(sizes[i]) for i in order}, "confirmed": None}
         _xl.save_record(BASE_DIR, key, rec)
         st.caption("🪄 初回のため自動配置しました（全台系→高配分の平均差枚の高い順・1枚は2列で縦長に詰める・長い画像どうしは並べる・その他の優秀台は最後の枠）。")
@@ -12056,7 +12074,7 @@ def _xpost_editor(store: str, excel_name: str, with_slump: bool, exec_label: str
         if st.button("🪄 自動配置", key=f"{_ek}_auto", use_container_width=True,
                      help="1枚は2列で4096px近くまで縦に詰め、長い画像どうしは並べて1〜8枚目へ割り振り、その他の優秀台は最後の枠に置きます（今の配置は置き換わります・↩で戻せません）"):
             st.session_state.pop(f"_xpost_fix4_{key}", None)
-            rec = _save(_xpost_auto_layout(order, imgs, sizes), keep_conf=False)
+            rec = _save(_xpost_auto_layout(order, imgs, sizes, store), keep_conf=False)
             st.session_state[rev_key] += 1
             st.rerun(scope="fragment")
     with _b2:

@@ -34760,17 +34760,68 @@ def _sg_enabled(store: str) -> bool:
     return _sg_hall_id(store) is not None
 
 
-def _sg_get(query: str) -> "object":
+def _sg_diag(msg: str) -> None:
+    """slotterguild 取得の診断ログ（Cloud の Manage app ログへ print）。
+    URL全体・本文・認証情報は出さない。ログ出力の失敗で取得処理を止めない。"""
+    try:
+        from datetime import datetime, timezone, timedelta
+        _ts = datetime.now(timezone(timedelta(hours=9))).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+        print(f"[SG] {_ts} JST {msg}", flush=True)
+    except Exception:
+        pass
+
+
+def _sg_diag_exc(e: BaseException) -> str:
+    """例外の種類だけを文字列化する（例外メッセージは URL を含むため出さない）。
+    ConnectTimeout / ReadTimeout はクラス名で区別でき、内側の原因もクラス名だけ添える。"""
+    try:
+        _name = type(e).__name__
+        _inner = None
+        _a = getattr(e, "args", None)
+        if _a and isinstance(_a[0], BaseException):
+            _inner = _a[0]
+        _r = getattr(_inner, "reason", None) if _inner is not None else None
+        _parts = [f"type={_name}"]
+        if _inner is not None:
+            _parts.append(f"cause={type(_inner).__name__}")
+        if isinstance(_r, BaseException):
+            _parts.append(f"reason={type(_r).__name__}")
+        return " ".join(_parts)
+    except Exception:
+        return "type=?"
+
+
+def _sg_get(query: str, stage: str = "-", hall_id: "int | None" = None,
+            date_str: str = "-") -> "object":
     """slotterguild へ GET する。403 / 4xx / 5xx / タイムアウト / 接続失敗は
-    すべて _SGError（ユーザー向け文面）にして送出する。例外を握り潰さない。"""
+    すべて _SGError（ユーザー向け文面）にして送出する。例外を握り潰さない。
+    stage / hall_id / date_str は診断ログ（[SG] 行）専用で、取得条件は変えない。"""
     import requests
+    import time as _sg_time
+    from urllib.parse import urlsplit as _sg_urlsplit
+    try:
+        _host = _sg_urlsplit(_SG_BASE_URL).hostname or "-"
+    except Exception:
+        _host = "-"
+    _ctx = f"stage={stage} hall={hall_id if hall_id is not None else '-'} date={date_str} host={_host}"
+    _sg_diag(f"START {_ctx} timeout={_SG_TIMEOUT}")
+    _t0 = _sg_time.perf_counter()
     try:
         r = requests.get(f"{_SG_BASE_URL}/{query}", timeout=_SG_TIMEOUT)
-    except requests.exceptions.Timeout:
+    except requests.exceptions.Timeout as e:
+        _sg_diag(f"ERROR {_ctx} {_sg_diag_exc(e)} elapsed={_sg_time.perf_counter() - _t0:.2f}s")
         raise _SGError(f"サイトへの接続がタイムアウトしました（{_SG_TIMEOUT}秒）。"
                        "時間をおいて再試行するか、Pisionから取得してください。")
     except requests.exceptions.RequestException as e:
+        _sg_diag(f"ERROR {_ctx} {_sg_diag_exc(e)} elapsed={_sg_time.perf_counter() - _t0:.2f}s")
         raise _SGError(f"サイトへの接続に失敗しました: {e}")
+    try:
+        _el = _sg_time.perf_counter() - _t0
+        _ok = "OK" if r.status_code == 200 else "HTTP_ERROR"
+        _sg_diag(f"{_ok} {_ctx} status={r.status_code} elapsed={_el:.2f}s "
+                 f"bytes={len(r.content)} redirects={len(r.history)}")
+    except Exception:
+        pass
     if r.status_code == 403:
         raise _SGError("slotterguild.com へのアクセスが拒否されました（HTTP 403）。")
     if r.status_code == 404:
@@ -34787,7 +34838,8 @@ def _sg_fetch_excel(hall_id: int, date_str: str) -> bytes:
     列は 台番/機種名（データサイト表記）/機種名（name_1）/差枚/BB/RB/ART/G数 で、
     既存 COLUMN_ALIASES がそのまま解決できるため normalize 層は新設しない。"""
     r = _sg_get(f"halldata_api.php?download_dedama_s_excel"
-                f"&hall_id={int(hall_id)}&date_at={date_str}&name_col=name_1")
+                f"&hall_id={int(hall_id)}&date_at={date_str}&name_col=name_1",
+                stage="excel", hall_id=hall_id, date_str=date_str)
     ct = str(r.headers.get("Content-Type") or "").lower()
     if not any(k in ct for k in ("spreadsheet", "excel", "octet-stream")):
         raise _SGError(f"サイトが想定外の形式を返しました（Content-Type: {ct or '不明'}）。")
@@ -34818,7 +34870,8 @@ def _sg_fetch_items(hall_id: int, date_str: str,
     name_by_ban（台番→機種名（データサイト表記））を渡すと displayName をそれで上書きし、
     _slump_apply_names の変換結果が Pision と一致するようにする。"""
     import html as _html
-    r = _sg_get(f"hall_all.php?hall_id={int(hall_id)}&date_at={date_str}")
+    r = _sg_get(f"hall_all.php?hall_id={int(hall_id)}&date_at={date_str}",
+                stage="items", hall_id=hall_id, date_str=date_str)
     ct = str(r.headers.get("Content-Type") or "").lower()
     if "text/html" not in ct:
         raise _SGError(f"サイトが想定外の形式を返しました（Content-Type: {ct or '不明'}）。")

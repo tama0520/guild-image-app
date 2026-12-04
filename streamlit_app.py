@@ -18543,6 +18543,8 @@ def show_auto_page(with_slump: bool = False) -> None:
         if not api_key:
             st.caption("⚠️ PISION_API_KEY が未設定のため利用できません。①から手動でアップロードしてください。")
         else:
+            # Cloud で slotterguild.com へ届かない間の手動取込モード（_sg_bundle_manual_avail の店舗だけ）
+            _sg_manual_mode = False
             if _is_other:
                 # 「その他」配下は設定ファイルで確認できた取得元だけを出す。
                 # 既存店舗の radio・キー・既定値は一切変更しない。
@@ -18560,6 +18562,21 @@ def show_auto_page(with_slump: bool = False) -> None:
                     _tb_is_rt = False
                     if not _sg_enabled(store):
                         st.caption("確定データのみ対応です（速報・slotterguild.com は未対応）。")
+                    elif (_other_sg_auto(store) and with_slump and not _is_kabupa_pg
+                          and _sg_bundle_manual_avail(store)):
+                        _sg_manual_mode = st.radio(
+                            "取得方法",
+                            [_SG_MODE_MANUAL, _SG_MODE_AUTO],
+                            horizontal=True,
+                            key=f"_sg_src_mode_{store}",
+                            help="取込ファイル（手動）では、日付を変えても slotterguild.com へ接続しません。",
+                        ) == _SG_MODE_MANUAL
+                        if _sg_manual_mode:
+                            st.caption("日付を変えてもサイトへは接続しません。下の「📥 Cloud取込用ファイル」から"
+                                       "読み込んでください（「🌐 サイトから取得」を押したときだけ直接取得します）。")
+                        else:
+                            st.caption("slotterguild.com から取得します（確定データのみ・速報は未対応）。"
+                                       "日付を変えると自動で取得します。")
                     elif _other_sg_auto(store):
                         st.caption("slotterguild.com から取得します（確定データのみ・速報は未対応）。"
                                    "日付を変えると自動で取得します。")
@@ -18678,7 +18695,7 @@ def show_auto_page(with_slump: bool = False) -> None:
             # （Pision確定へは問い合わせない）。既存店舗は _other_sg_auto() が False なので従来どおり。
             if (_tb_date_changed and with_slump and not _is_kabupa_pg
                     and _other_sg_auto(store)):
-                _do_sg_fetch     = True
+                _do_sg_fetch     = _do_sg_fetch or not _sg_manual_mode
                 _tb_date_changed = False
 
             def _save_rt_items_to_session(items: list) -> None:
@@ -18898,6 +18915,15 @@ def show_auto_page(with_slump: bool = False) -> None:
                                f"を取得し、①にセットしました。／ 取得元: {_tb_src}")
                 elif not _is_collecting:
                     st.info(f"📭 {_tb_date_str} のデータを取得できませんでした（404 / 未公開 / 店休日の可能性があります）。①から手動でアップロードしてください。")
+
+            # ── slotterguild Cloud取込用ファイル（対象店舗・スランプ付き・確定データだけ）──
+            if (with_slump and not _is_kabupa_pg and not _tb_is_rt
+                    and store in _SG_BUNDLE_STORES and _sg_enabled(store)):
+                _sg_bundle_ui(store, _tb_date, _tb_date_str, {
+                    "bytes": _tb_bytes_key, "name": _tb_name_key, "count": _tb_count_key,
+                    "fetched": _tb_fetched_key, "items": _tb_rt_items_key,
+                    "items_date": _tb_rt_items_date_key, "src": _tb_src_key},
+                    manual=_sg_manual_mode)
 
     st.markdown("---")
 
@@ -34907,6 +34933,280 @@ def _sg_fetch_items(hall_id: int, date_str: str,
             "games":       _sg_cell_int(_tds[9]),
         })
     return items
+
+
+# ── slotterguild Cloud取込用ファイル（ローカルで取得 → Cloud へ手動アップロード）──
+# Cloud から slotterguild.com へ接続できない（ConnectTimeout）ため、ローカルで「🌐 サイトから取得」した
+# 表（Excel の行）とスランプ（hall_all の points）を1つの JSON にまとめ、Cloud で読み込む。
+# 読込後は「🌐 サイトから取得」の成功時と同じ session_state キーへ入れ、以降は既存経路をそのまま使う。
+# JSON だけを扱う（pickle・ZIP・任意の Excel 解析は使わない）。外部ファイルは全項目を検証してから使う。
+_SG_BUNDLE_FORMAT     = "guild-image-app/slotterguild-bundle"
+_SG_BUNDLE_VERSION    = 1
+_SG_BUNDLE_MAX_BYTES  = 8 * 1024 * 1024     # 取込ファイルの上限（秋葉原522台で約0.5MB）
+_SG_BUNDLE_MAX_UNITS  = 3000
+_SG_BUNDLE_MAX_POINTS = 5000                # 1台あたりのスランプ点数の上限
+_SG_BUNDLE_COLUMNS    = ["台番", "機種名（データサイト表記）", "機種名（name_1）",
+                         "差枚", "BB", "RB", "ART", "G数"]
+_SG_BUNDLE_NUM_COLS   = frozenset({"台番", "差枚", "BB", "RB", "ART", "G数"})
+_SG_BUNDLE_ITEM_INTS  = ("diff", "games", "bb", "rb", "art")
+# 取込を出す店舗（今回の対象だけ・店舗を増やすときはここへ追記する）
+_SG_BUNDLE_STORES: "frozenset[str]" = frozenset({"秋葉原", "ウエスタン環七南葛西", "SAP北野"})
+_SG_BUNDLE_SRC = "slotterguild.com（取込ファイル）"   # 取得元表示（直接取得の "slotterguild.com" と区別）
+
+
+_SG_MODE_MANUAL = "📥 取込ファイル（手動）"
+_SG_MODE_AUTO   = "🌐 サイトから自動取得"
+
+
+def _sg_bundle_manual_avail(store: str) -> bool:
+    """⓪に「取得方法（取込ファイル（手動）/ サイトから自動取得）」を出すか。
+    Cloud だけ・取込対象店舗のうち日付変更で slotterguild.com へ自動接続する店舗（_other_sg_auto）だけ。
+    ローカル（8501）と秋葉原（日付変更は Pision）は False で従来どおり。"""
+    return _IS_CLOUD and store in _SG_BUNDLE_STORES and _other_sg_auto(store)
+
+
+def _sg_bundle_is_int(v) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def _sg_bundle_cell(col: str, v):
+    """Excel の1セルを JSON 用の値へ（欠損は None・整数は int のまま）。"""
+    try:
+        if v is None or pd.isna(v):
+            return None
+    except (TypeError, ValueError):
+        pass
+    if col in _SG_BUNDLE_NUM_COLS:
+        if isinstance(v, bool):
+            raise _SGError(f"Excel の {col} 列に想定外の値があります。")
+        try:
+            _f = float(v)
+        except (TypeError, ValueError):
+            raise _SGError(f"Excel の {col} 列に数値以外の値があります。")
+        if not _f.is_integer():
+            raise _SGError(f"Excel の {col} 列に整数以外の値があります。")
+        return int(_f)
+    return str(v)
+
+
+def _sg_bundle_intraday(captured_at: str, date_str: str) -> bool:
+    """取得日時（JST）が対象営業日の当日以前なら「営業途中の可能性あり」。"""
+    try:
+        return datetime.datetime.fromisoformat(captured_at).date() <= \
+            datetime.date.fromisoformat(date_str)
+    except (TypeError, ValueError):
+        return True
+
+
+def _sg_bundle_build(store: str, hall_id: int, date_str: str, xlsx_bytes: bytes,
+                     items: list, captured_at: str) -> bytes:
+    """「🌐 サイトから取得」で得た Excel と items から Cloud取込用 JSON（UTF-8 bytes）を作る。"""
+    _df = pd.read_excel(io.BytesIO(xlsx_bytes))
+    if list(_df.columns) != _SG_BUNDLE_COLUMNS:
+        raise _SGError("取得した Excel の列構成が想定と違うため、取込用ファイルを作れません。")
+    _rows = [[_sg_bundle_cell(_c, _v) for _c, _v in zip(_SG_BUNDLE_COLUMNS, _r)]
+             for _r in _df.itertuples(index=False, name=None)]
+    _items = []
+    for _it in items:
+        _pts = _it.get("points")
+        _items.append({
+            "unitId":      str(_it.get("unitId")),
+            "displayName": str(_it.get("displayName") or ""),
+            "modelName":   str(_it.get("modelName") or ""),
+            "points":      ([{"x": int(_p["x"]), "y": int(_p["y"])} for _p in _pts]
+                            if isinstance(_pts, list) else None),
+            **{_k: int(_it.get(_k) or 0) for _k in _SG_BUNDLE_ITEM_INTS},
+        })
+    _doc = {
+        "format":      _SG_BUNDLE_FORMAT,
+        "version":     _SG_BUNDLE_VERSION,
+        "store":       store,
+        "hall_id":     int(hall_id),
+        "date":        date_str,
+        "captured_at": captured_at,
+        "source":      "slotterguild.com",
+        "unit_count":  len(_rows),
+        "columns":     list(_SG_BUNDLE_COLUMNS),
+        "rows":        _rows,
+        "items":       _items,
+    }
+    return json.dumps(_doc, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
+def _sg_bundle_parse(raw: bytes, store: str, hall_id: "int | None", date_str: str):
+    """Cloud取込用 JSON を検証して (xlsx_bytes, df, items, meta) を返す。
+    1項目でも合わなければ _SGError（何も反映しない）。"""
+    if not raw:
+        raise _SGError("ファイルが空です。")
+    if len(raw) > _SG_BUNDLE_MAX_BYTES:
+        raise _SGError(f"ファイルが大きすぎます（上限 {_SG_BUNDLE_MAX_BYTES // (1024 * 1024)}MB）。")
+
+    def _no_const(_c):
+        raise ValueError(_c)
+    try:
+        _d = json.loads(raw.decode("utf-8"), parse_constant=_no_const)
+    except (UnicodeDecodeError, ValueError):
+        raise _SGError("取込用ファイルとして読み込めません（JSON ではないか、壊れています）。")
+    if not isinstance(_d, dict) or _d.get("format") != _SG_BUNDLE_FORMAT:
+        raise _SGError("slotterguild の取込用ファイルではありません。")
+    if _d.get("version") != _SG_BUNDLE_VERSION:
+        raise _SGError(f"取込用ファイルの形式バージョンが違います（{_d.get('version')!r}）。")
+    if _d.get("store") != store:
+        raise _SGError(f"別の店舗のファイルです（ファイル: {_d.get('store')!r} ／ 画面: {store}）。")
+    _hid = _d.get("hall_id")
+    if hall_id is None or not _sg_bundle_is_int(_hid) or _hid != int(hall_id):
+        raise _SGError(f"slotterguild の店舗IDが一致しません（ファイル: {_hid!r} ／ 画面: {hall_id}）。")
+    if _d.get("date") != date_str:
+        raise _SGError(f"日付が違います（ファイル: {_d.get('date')!r} ／ 画面: {date_str}）。"
+                       "画面の日付をファイルに合わせてください。")
+    _cap = _d.get("captured_at")
+    if not isinstance(_cap, str):
+        raise _SGError("取得日時がありません。")
+    try:
+        datetime.datetime.fromisoformat(_cap)
+    except ValueError:
+        raise _SGError("取得日時の形式が不正です。")
+    if _d.get("columns") != _SG_BUNDLE_COLUMNS:
+        raise _SGError("Excel の列構成が想定と違います。")
+
+    _rows, _items, _n = _d.get("rows"), _d.get("items"), _d.get("unit_count")
+    if not isinstance(_rows, list) or not isinstance(_items, list) or not _sg_bundle_is_int(_n):
+        raise _SGError("表データまたはスランプデータがありません。")
+    if not (1 <= _n <= _SG_BUNDLE_MAX_UNITS) or len(_rows) != _n or len(_items) != _n:
+        raise _SGError(f"台数が一致しません（件数 {_n!r} ／ 表 {len(_rows)} ／ スランプ {len(_items)}）。")
+
+    _bans: list = []
+    for _r in _rows:
+        if not isinstance(_r, list) or len(_r) != len(_SG_BUNDLE_COLUMNS):
+            raise _SGError("表データの行の形式が不正です。")
+        for _c, _v in zip(_SG_BUNDLE_COLUMNS, _r):
+            if _v is None:
+                continue
+            if _c in _SG_BUNDLE_NUM_COLS:
+                if not _sg_bundle_is_int(_v):
+                    raise _SGError(f"表データの {_c} が整数ではありません。")
+            elif not isinstance(_v, str) or len(_v) > 200:
+                raise _SGError(f"表データの {_c} が不正です。")
+        if not _sg_bundle_is_int(_r[0]) or _r[0] < 0:
+            raise _SGError("表データの台番が不正です。")
+        _bans.append(str(_r[0]))
+
+    _out: list = []
+    for _it in _items:
+        if not isinstance(_it, dict):
+            raise _SGError("スランプデータの形式が不正です。")
+        _uid = _it.get("unitId")
+        if not isinstance(_uid, str) or not _uid.isdigit() or len(_uid) > 10:
+            raise _SGError("スランプデータの台番が不正です。")
+        for _k in ("displayName", "modelName"):
+            if not isinstance(_it.get(_k), str) or len(_it.get(_k)) > 200:
+                raise _SGError("スランプデータの機種名が不正です。")
+        for _k in _SG_BUNDLE_ITEM_INTS:
+            if not _sg_bundle_is_int(_it.get(_k)):
+                raise _SGError("スランプデータの数値が不正です。")
+        _pts = _it.get("points")
+        if _pts is not None:
+            if not isinstance(_pts, list) or len(_pts) > _SG_BUNDLE_MAX_POINTS:
+                raise _SGError("スランプの points が不正です。")
+            for _p in _pts:
+                if (not isinstance(_p, dict) or set(_p) != {"x", "y"}
+                        or not _sg_bundle_is_int(_p["x"]) or not _sg_bundle_is_int(_p["y"])):
+                    raise _SGError("スランプの points が不正です。")
+            _pts = [{"x": _p["x"], "y": _p["y"]} for _p in _pts]
+        _out.append({"unitId": _uid, "displayName": _it["displayName"],
+                     "modelName": _it["modelName"], "points": _pts,
+                     **{_k: _it[_k] for _k in _SG_BUNDLE_ITEM_INTS}})
+
+    _uids = [_o["unitId"] for _o in _out]
+    if len(set(_bans)) != len(_bans) or len(set(_uids)) != len(_uids):
+        raise _SGError("台番が重複しています。")
+    if set(_bans) != set(_uids):
+        raise _SGError(f"表データ（{len(_bans)}台）とスランプデータ（{len(_uids)}台）の台番が一致しません。")
+
+    _df = pd.DataFrame(_rows, columns=_SG_BUNDLE_COLUMNS)
+    _buf = io.BytesIO()
+    _df.to_excel(_buf, index=False)
+    _meta = {"captured_at": _cap, "intraday": _sg_bundle_intraday(_cap, date_str)}
+    return _buf.getvalue(), _df, _out, _meta
+
+
+def _sg_bundle_ui(store: str, tb_date, tb_date_str: str, keys: dict, manual: bool = False) -> None:
+    """⓪の下：ローカル取得分の書き出しボタンと、Cloud取込用ファイルの読込欄。
+    読込は「🌐 サイトから取得」の成功時と同じ session_state キーへ入れるだけ（JSON 保存はしない）。"""
+    import hashlib as _hl
+    _hid = _sg_hall_id(store)
+    _jst = datetime.timezone(datetime.timedelta(hours=9))
+
+    # ── 書き出し（このセッションで slotterguild.com から直接取得できた日付だけ）──
+    _bytes = st.session_state.get(keys["bytes"])
+    _items = st.session_state.get(keys["items"])
+    if (st.session_state.get(keys["src"]) == "slotterguild.com"
+            and st.session_state.get(keys["fetched"]) == tb_date_str
+            and st.session_state.get(keys["items_date"]) == tb_date_str
+            and _bytes and _items):
+        _sig = f"{tb_date_str}:{_hl.sha256(_bytes).hexdigest()}"
+        _cap_key = f"_sg_bundle_cap_{store}"
+        _cap = st.session_state.get(_cap_key)
+        if not _cap or _cap[0] != _sig:
+            # 取得直後の再実行で記録する＝実際の取得時刻（数秒以内）
+            _cap = (_sig, datetime.datetime.now(_jst).isoformat(timespec="seconds"), None)
+        if _cap[2] is None:
+            try:
+                _cap = (_cap[0], _cap[1], _sg_bundle_build(store, _hid, tb_date_str, _bytes,
+                                                            _items, _cap[1]))
+            except _SGError as _e:
+                st.warning(f"⚠️ Cloud取込用ファイルを作れませんでした: {_e}")
+                _cap = (_cap[0], _cap[1], b"")
+        st.session_state[_cap_key] = _cap
+        if _cap[2]:
+            st.download_button(
+                "📦 Cloud取込用ファイルを保存（slotterguild）", data=_cap[2],
+                file_name=f"{tb_date.strftime('%Y%m%d')}_{store}_slotterguild.json",
+                mime="application/json", key=f"auto_sg_bundle_dl_{store}",
+                help="Cloud版の「📥 Cloud取込用ファイルを読み込む」でアップロードすると、"
+                     "表とスランプを同じ内容で使えます。")
+            if _sg_bundle_intraday(_cap[1], tb_date_str):
+                st.caption(f"⚠️ 取得日時 {_cap[1]}：対象日当日の取得のため、営業途中の数値の可能性があります。")
+
+    # ── 読込（ローカル・Cloud 共通。通常の①Excelアップロードとは別の欄）──
+    # ファイルを選んだだけ・再描画では読まない。「📥 このファイルを読み込む」を押したときだけ①へ入れる。
+    _meta_key = f"_sg_bundle_meta_{store}"
+    # いま①に入っているのが、この日付の取込分か（Pision・直接取得・別日付では False）
+    _m = st.session_state.get(_meta_key)
+    _applied = bool(_m and _m[0] == tb_date_str
+                    and st.session_state.get(keys["src"]) == _SG_BUNDLE_SRC
+                    and st.session_state.get(keys["fetched"]) == tb_date_str)
+    with st.expander("📥 Cloud取込用ファイル（slotterguild）を読み込む", expanded=manual):
+        st.caption("ローカル版で「🌐 サイトから取得」→「📦 Cloud取込用ファイルを保存」したファイルを選び、"
+                   "「📥 このファイルを読み込む」を押します。店舗・日付・slotterguildの店舗IDが一致するときだけ読み込みます。")
+        _up = st.file_uploader("取込用ファイル（.json）", type=["json"], key=f"auto_sg_bundle_up_{store}")
+        _go = st.button("📥 このファイルを読み込む", key=f"auto_sg_bundle_go_{store}",
+                        disabled=_up is None, type="primary")
+        _up_sha = _hl.sha256(_up.getvalue()).hexdigest() if _up is not None else None
+        if _go and _up is not None:
+            try:
+                _xb, _df, _its, _meta = _sg_bundle_parse(_up.getvalue(), store, _hid, tb_date_str)
+            except _SGError as _e:
+                st.error(f"❌ {_e}")
+            else:
+                _slump_apply_names(_its)
+                st.session_state[keys["bytes"]]      = _xb
+                st.session_state[keys["name"]]       = f"{tb_date.strftime('%Y%m%d')}_{store}_20S.xlsx"
+                st.session_state[keys["count"]]      = len(_df)
+                st.session_state[keys["fetched"]]    = tb_date_str
+                st.session_state[keys["items"]]      = _its
+                st.session_state[keys["items_date"]] = tb_date_str
+                st.session_state[keys["src"]]        = _SG_BUNDLE_SRC
+                st.session_state[f"_auto_tb_refetched_{store}"] = st.session_state[keys["name"]]
+                st.session_state[_meta_key] = (tb_date_str, _meta, str(_up.name)[:120], _up_sha)
+                st.rerun()
+        elif _up is not None and not (_applied and _m[3] == _up_sha):
+            st.caption("未読込です。「📥 このファイルを読み込む」を押すと①にセットします。")
+
+    if _applied:
+        st.caption(f"取込済み：{_m[2]}（取得日時 {_m[1]['captured_at']}）")
+        if _m[1]["intraday"]:
+            st.warning("⚠️ 対象日当日に取得したデータです。営業途中の可能性があります。")
 
 
 # ── 速報データ（realtime ログインアプリ）────────────────────────────────

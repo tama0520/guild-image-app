@@ -1894,7 +1894,142 @@ _PIPELINE_KEEP_VALS: set[int] = {
 }
 
 
+# 生成画像・結果テキストに出す差枚を、上乗せ補正せず Pision 表示の元の差枚にする対象（page × 店舗）。
+#   ・モグ玄・新宿歌舞伎町 × スランプ付き結果（auto_slump2）
+#   ・モグ玄・新大久保     × 結果ポスト用（auto）
+#   ・新宿歌舞伎町         × 記事用（auto_article）
+# ローテ・他ページ・他店舗（新宿歌舞伎町の結果ポスト用／かぶぱ・スロバース・YG など）は従来どおり補正する。
+# 抽出・判定・並べ替えは従来の補正後の値のまま（台ごとの判定は元の差枚でも同じ結果になるため
+# そのまま元の差枚で行い、平均差枚を使う並べ替え・しきい値だけ _jk（従来の補正後平均）を使う）。
+_RAW_DIFF_PAGE_STORES: "frozenset[tuple[str, str]]" = frozenset({
+    ("auto_slump2", "モグ玄・新宿歌舞伎町"),
+    ("auto", "モグ玄・新大久保"),
+    ("auto_article", "新宿歌舞伎町"),
+})
+
+
+def _raw_diff_target() -> "tuple[str, str] | None":
+    """いまの page × 店舗が _RAW_DIFF_PAGE_STORES の対象なら (page, 店舗)、それ以外は None。"""
+    try:
+        _pg = st.session_state.get("page")
+        _s = st.session_state.get("selected_store")
+    except Exception:
+        return None
+    return (_pg, _s) if (_pg, _s) in _RAW_DIFF_PAGE_STORES else None
+
+
+# 元の差枚でも従来（補正後）と同じ抽出・判定・並び順になるデータか（Excel ごとの判定結果のキャッシュ）。
+# 条件＝全台の差枚が100枚刻み かつ +19,000枚以下。
+#   ・100枚刻みなら補正は「そのまま」か「+50」だけで、100の倍数のしきい値（>0・≥1,000 など）と
+#     台ごとの並び順が補正の有無で変わらない（-30,000〜+30,000 を総当たりで確認）
+#   ・+19,100枚以上は補正で19,000に丸まり同順位の扱いが変わるため対象外
+# 満たさないデータは、そのデータだけ従来どおり補正した差枚で生成する（表示と判定を混ぜない）。
+_RAW_DIFF_SAFE_CACHE: "dict[tuple, bool]" = {}
+
+
+def _raw_diff_safe_series(s) -> bool:
+    try:
+        _v = pd.to_numeric(pd.Series(s), errors="coerce").dropna().astype(int)
+    except Exception:
+        return False
+    return bool(len(_v)) and bool(((_v % 100) == 0).all()) and bool((_v <= 19000).all())
+
+
+def _raw_diff_set_source(uploaded) -> None:
+    """対象ページで使う Excel（アップロード／自動取得）を判定し、session_state["_raw_diff_safe"] に記録する。
+    対象外のページ・店舗では何もしない。条件を満たさなければ注意を出す。"""
+    _t = _raw_diff_target()
+    if _t is None:
+        return
+    if uploaded is None:
+        st.session_state["_raw_diff_safe"] = None
+        return
+    try:
+        _key = (str(getattr(uploaded, "name", "")), len(uploaded.getvalue()))
+    except Exception:
+        _key = None
+    _ok = _RAW_DIFF_SAFE_CACHE.get(_key) if _key is not None else None
+    if _ok is None:
+        try:
+            uploaded.seek(0)
+            _d, _ = normalize_df(_read_uploaded_df(uploaded))
+            _ok = ("差枚" in _d.columns) and _raw_diff_safe_series(_d["差枚"])
+        except Exception:
+            _ok = False
+        finally:
+            try:
+                uploaded.seek(0)
+            except Exception:
+                pass
+        if _key is not None:
+            _RAW_DIFF_SAFE_CACHE[_key] = _ok
+    st.session_state["_raw_diff_safe"] = (_t[0], _t[1], _key, bool(_ok))
+    if not _ok:
+        st.warning("このデータには100枚刻みでない差枚、または+19,000枚を超える差枚があるため、"
+                   "抽出結果を従来と同じに保つよう、今回は従来どおり補正した差枚で生成します。")
+
+
+def _raw_diff_on() -> bool:
+    """いまの page × 店舗が差枚補正なし（Pision の元の差枚）で生成する対象か。
+    対象の page × 店舗で、かつ使用中の Excel が _raw_diff_set_source() の条件を満たすときだけ True。
+    Streamlit 外では False。"""
+    _t = _raw_diff_target()
+    if _t is None:
+        return False
+    try:
+        _g = st.session_state.get("_raw_diff_safe")
+    except Exception:
+        return False
+    return bool(_g) and _g[0] == _t[0] and _g[1] == _t[1] and bool(_g[3])
+
+
+def _jk_mean(s) -> "int | None":
+    """判定・並べ替え専用の平均差枚（従来どおり補正した差枚の int(round(平均))）。
+    _raw_diff_on() の対象だけ値を返し、それ以外は None。**表示には使わない。**"""
+    if not _raw_diff_on():
+        return None
+    try:
+        _v = pd.to_numeric(pd.Series(s), errors="coerce").dropna()
+    except Exception:
+        return None
+    if not len(_v):
+        return None
+    return int(round(_v.apply(_pipeline_calc_d_base).mean()))
+
+
+def _jk_of(s) -> dict:
+    """項目 dict へ足す判定用キー。対象外は空 dict（＝項目の中身は従来と同一）。"""
+    _m = _jk_mean(s)
+    return {} if _m is None else {"_jk": _m}
+
+
+def _jk_val(item, default):
+    """並べ替え・しきい値に使う平均差枚。item が _jk を持てばそれ（対象3つだけ）、無ければ default。"""
+    try:
+        if isinstance(item, dict) and item.get("_jk") is not None:
+            return int(item["_jk"])
+    except (TypeError, ValueError):
+        pass
+    return default
+
+
+def _jk_or(s, default):
+    """差枚 Series から判定用の平均差枚。対象外は default（従来の値）。"""
+    _m = _jk_mean(s)
+    return default if _m is None else _m
+
+
 def _pipeline_calc_d(d_val) -> int:
+    """差枚補正の入口。_raw_diff_on() の対象では補正せず元の差枚（整数・欠損は0）を返す。
+    それ以外は従来どおり _pipeline_calc_d_base()。"""
+    if _raw_diff_on():
+        if pd.isna(d_val):
+            return 0
+        return int(d_val)
+    return _pipeline_calc_d_base(d_val)
+
+
+def _pipeline_calc_d_base(d_val) -> int:
     """差枚補正。keep_vals に含まれる値はそのまま、それ以外は範囲別加算後に50の倍数へ丸め。"""
     if pd.isna(d_val) or d_val == 0:
         return 0
@@ -6670,7 +6805,7 @@ def _zendai_total_stat(diff_raw) -> "dict | None":
     _d = _zendai_diff_list(diff_raw)
     if not _d:
         return None
-    return _stat_from_diff(pd.Series(_d))
+    return {**_stat_from_diff(pd.Series(_d)), **_jk_of(_d)}
 
 
 # 青タイトルバーで「機種名」と後置語の間を詰める対象（末尾一致・判定順は固定）。
@@ -7160,6 +7295,7 @@ def _art_nami_calc_d(nami: list, df) -> list:
             _sub = df[df["台番"].apply(lambda _v: pd.notna(_v) and int(_v) in _bs)]
             if len(_sub):
                 _y["avg_diff"] = int(round(_sub["差枚"].mean()))
+                _y.update(_jk_of(_sub["差枚"]))
         except (TypeError, ValueError):
             pass
         _out.append(_y)
@@ -7732,7 +7868,7 @@ def run_step1_main(
                     "kind":         "zen",
                     "count":        int((dr_m > 0).sum()),
                     "total":        total_raw,
-                    "all_avg_diff": int(round(dr_all.mean())),
+                    "all_avg_diff": int(round(dr_all.mean())), **_jk_of(dr_all),
                 })
             continue
         title = _img_title_name(machine)
@@ -7764,7 +7900,7 @@ def run_step1_main(
             "count":        int((dr_m > 0).sum()),
             "total":        total_raw,
             "diffs":        sorted([int(d) for d in dr_m.tolist() if int(d) >= 1000], reverse=True),
-            "all_avg_diff": int(round(dr_m.mean())),
+            "all_avg_diff": int(round(dr_m.mean())), **_jk_of(dr_m),
             "bans":         [int(b) for b in grp["台番"].tolist()],
         })
 
@@ -7884,7 +8020,7 @@ def run_step2_juggler(
                     "kind":         "high",
                     "count":        count_orig,
                     "total":        total_orig,
-                    "all_avg_diff": int(round(_dr_all_orig.mean())),
+                    "all_avg_diff": int(round(_dr_all_orig.mean())), **_jk_of(_dr_all_orig),
                 })
         if machine not in recommended_machines and _meets_jug_meta:
             # ⑦掲載台の台番単位除外。画像カテゴリの判定（上の条件式）は除外前の台数で
@@ -7907,7 +8043,7 @@ def run_step2_juggler(
                     "count":      count_orig,
                     "total":      total_orig,
                     "diffs":      [],
-                    "all_avg_diff": int(round(diff_raw.loc[all_for_m_orig.index].mean())),
+                    "all_avg_diff": int(round(diff_raw.loc[all_for_m_orig.index].mean())), **_jk_of(diff_raw.loc[all_for_m_orig.index]),
                     "has_image":  False,
                     "bans_all":   _bans_all_j,
                     **({"bans_base": [int(b) for b in filtered["台番"].tolist()]}
@@ -7936,7 +8072,7 @@ def run_step2_juggler(
                 "count":      count_orig,
                 "total":      total_orig,
                 "diffs":      sorted([int(d) for d in _img_dr_j.tolist() if int(d) >= 1000], reverse=True),
-                "all_avg_diff": int(round(diff_raw.loc[all_for_m_orig.index].mean())),
+                "all_avg_diff": int(round(diff_raw.loc[all_for_m_orig.index].mean())), **_jk_of(diff_raw.loc[all_for_m_orig.index]),
                 "has_image":  True,
                 "bans":       [int(b) for b in _img_j["台番"].tolist()],
                 "bans_all":   _bans_all_j,
@@ -7957,7 +8093,7 @@ def run_step2_juggler(
                         "count":        count_orig,
                         "total":        total_orig,
                         "diffs":        sorted([int(d) for d in dr_f.tolist() if int(d) >= 1000], reverse=True),
-                        "all_avg_diff": int(round(_dr_all_orig.mean())),
+                        "all_avg_diff": int(round(_dr_all_orig.mean())), **_jk_of(_dr_all_orig),
                         "has_image":    False,
                     })
 
@@ -8262,7 +8398,7 @@ def run_step3_other(
                     "kind":         "high",
                     "count":        int((dr_m > 0).sum()),
                     "total":        total,
-                    "all_avg_diff": int(round(dr_m.mean())),
+                    "all_avg_diff": int(round(dr_m.mean())), **_jk_of(dr_m),
                 })
             if machine not in recommended_machines:
                 # ⑦掲載台の台番単位除外。カテゴリ判定（_meets_*）は除外前の count_f で
@@ -8284,7 +8420,7 @@ def run_step3_other(
                         "count":        int((dr_m > 0).sum()),
                         "total":        total,
                         "diffs":        [],
-                        "all_avg_diff": int(round(dr_m.mean())),
+                        "all_avg_diff": int(round(dr_m.mean())), **_jk_of(dr_m),
                         "has_image":    False,
                         "bans_all":     _bans_all_o,
                         **({"bans_base": [int(b) for b in filtered["台番"].tolist()]}
@@ -8313,7 +8449,7 @@ def run_step3_other(
                     "count":        int((dr_m > 0).sum()),
                     "total":        total,
                     "diffs":        sorted([int(d) for d in _img_dr_o.tolist() if int(d) >= 1000], reverse=True),
-                    "all_avg_diff": int(round(dr_m.mean())),
+                    "all_avg_diff": int(round(dr_m.mean())), **_jk_of(dr_m),
                     "has_image":    True,
                     "bans":         [int(b) for b in _img_o["台番"].tolist()],
                     "bans_all":     _bans_all_o,
@@ -8331,7 +8467,7 @@ def run_step3_other(
                     "kind":         "high",
                     "count":        plus_count,
                     "total":        total,
-                    "all_avg_diff": int(round(dr_m.mean())),
+                    "all_avg_diff": int(round(dr_m.mean())), **_jk_of(dr_m),
                 })
             if total >= 2 and plus_count >= math.ceil(total / 2) and machine not in recommended_machines:
                 high_ratio_list.append({
@@ -8339,7 +8475,7 @@ def run_step3_other(
                     "count":        plus_count,
                     "total":        total,
                     "diffs":        sorted([int(d) for d in dr_m.tolist() if int(d) >= 1000], reverse=True),
-                    "all_avg_diff": int(round(dr_m.mean())),
+                    "all_avg_diff": int(round(dr_m.mean())), **_jk_of(dr_m),
                     "has_image":    False,
                 })
             # excellent pool: 並び台除外版を使用
@@ -8607,7 +8743,7 @@ def _mogu_kabu_report_text(date, zen_dai_list: list, high_ratio_list: list, nami
         # 機種名は画像タイトルと同じ表記（img_name があればそれ）
         _r = [(_a, _it.get("img_name") or _it["name"], _it) for _a, _it in items]
         return [f"〇{_n}　平均{_fmt_diff(_a)}　{_it.get('count', 0)}/{_it.get('total', 0)}"
-                for _a, _n, _it in sorted(_r, key=lambda _p: (-_p[0], _p[1]))]
+                for _a, _n, _it in sorted(_r, key=lambda _p: (-_jk_val(_p[2], _p[0]), _p[1]))]
 
     _zen = _avg_rows((int(_it.get("all_avg_diff", 0)), _it) for _it in zen_dai_list or [])
     _high = _avg_rows((_high_avg_of(_it), _it) for _it in high_ratio_list or [] if _it.get("has_image"))
@@ -8706,7 +8842,7 @@ def _result_summary_lines(item: dict, avg: int, avg_show_thr: int = 0,
     2026-09-11: 見出しの行頭は既定「・」、差枚行の先頭絵文字（🌋/💎）は出さない。
     head: 見出しの行頭記号。既定「・」（共通ルール）。新小岩⑤のカテゴリ内サマリーだけ
       呼び出し側が "🏅" を渡す。差枚行は head に関係なく絵文字なし。"""
-    avg_str = f"→平均{_fmt_diff(avg)}" if (avg > avg_show_thr or item.get("always_show_avg")) else ""
+    avg_str = f"→平均{_fmt_diff(avg)}" if (_jk_val(item, avg) > avg_show_thr or item.get("always_show_avg")) else ""
     lines = [f"{head}{item['name']}({item['count']}/{item['total']}台){avg_str}"]
     if item.get("diffs"):
         lines.append(_format_diffs(item['diffs']))
@@ -8746,9 +8882,9 @@ def _rec_category_summaries(recommended_blocks: list[dict],
     どちらのブロックにも出す（新しい排他ルールを作らない）。"""
     _dem = demoted_names or set()
     _zen = sorted(list(zen_dai_list or []),
-                  key=lambda x: x.get("all_avg_diff", 0), reverse=True)
+                  key=lambda x: _jk_val(x, x.get("all_avg_diff", 0)), reverse=True)
     _high = sorted([it for it in (high_ratio_list or []) if it["name"] not in _dem],
-                   key=_high_avg_of, reverse=True)
+                   key=lambda _x: _jk_val(_x, _high_avg_of(_x)), reverse=True)
     out: dict[int, list[str]] = {}
     moved: set = set()
     for i, block in enumerate(recommended_blocks or []):
@@ -9232,7 +9368,7 @@ def generate_report_text(
         lines = []
         sorted_list = sorted(
             _zd_list,
-            key=lambda x: x.get("all_avg_diff", 0),
+            key=lambda x: _jk_val(x, x.get("all_avg_diff", 0)),
             reverse=True,
         )
         for item in sorted_list:
@@ -9249,7 +9385,7 @@ def generate_report_text(
         lines = []
         sorted_list = sorted(
             _hr_list,
-            key=lambda x: x["all_avg_diff"] if "all_avg_diff" in x
+            key=lambda x: _jk_val(x, x["all_avg_diff"]) if "all_avg_diff" in x
                           else (int(round(sum(x["diffs"]) / len(x["diffs"]))) if x["diffs"] else 0),
             reverse=True,
         )
@@ -9693,13 +9829,13 @@ def generate_report_text(
 
         # 🏆全台（既存 zen_dai_section と同じ対象・平均差枚の高い順・1機種1行）
         _zd = sorted([it for it in zen_dai_list if it.get("name") not in _hide_sum],
-                     key=lambda x: x.get("all_avg_diff", 0), reverse=True)
+                     key=lambda x: _jk_val(x, x.get("all_avg_diff", 0)), reverse=True)
         _zl = [f"📌{it['name']}({it['count']}/{it['total']}台)"
                f"{_avg_s(it, int(it.get('all_avg_diff', 0)))}" for it in _zd]
         # 🏆ハーフ系（既存 high_ratio_section と同じ対象・並び順。平均差枚 +400枚以上だけ・1機種1行）
         _hr = sorted([it for it in high_ratio_list
                       if it["name"] not in _demoted_names and it["name"] not in _hide_sum],
-                     key=lambda x: x["all_avg_diff"] if "all_avg_diff" in x
+                     key=lambda x: _jk_val(x, x["all_avg_diff"]) if "all_avg_diff" in x
                      else (int(round(sum(x["diffs"]) / len(x["diffs"]))) if x["diffs"] else 0),
                      reverse=True)
         _hl = [f"📌{it['name']}({it['count']}/{it['total']}台)→平均{_fmt_diff(_high_avg_of(it))}"
@@ -9828,7 +9964,7 @@ def generate_report_text(
                and (it["name"] not in _demoted_names
                     or (store_name in _MOGU_SHINO_STYLE_STORES and it.get("is_yushu")))
                and it["name"] not in _hide_sum])
-        _hp_items.sort(key=lambda p: (-p[1], _make_safe_fn(str(p[0].get("name", "")))))
+        _hp_items.sort(key=lambda p: (-_jk_val(p[0], p[1]), _make_safe_fn(str(p[0].get("name", "")))))
         # モグ玄・新大久保 × 結果ポスト用の⑧（通常）・⑧📝だけ：②下段（その他の好成績機種）に記入した機種を分ける
         # （全台は②下段の全台、優秀台は②下段の優秀台の機種名で判定。並び順は上の平均差枚の多い順のまま）
         _hp_low_items: list = []
@@ -10440,14 +10576,16 @@ def _patch_and_run_narabi(
     if narabi_raw_prob:
         code = re.sub(r'^NARABI_RAW_PROB\s*=\s*(True|False)', 'NARABI_RAW_PROB = True',
                       code, flags=re.MULTILINE)
-    if col_ranges or narabi_calc_d:
+    # 差枚補正なしの対象（_raw_diff_on）は補正式を注入しない＝列・並びとも Pision の元の差枚のまま。
+    if (col_ranges or narabi_calc_d) and not _raw_diff_on():
         # 列画像の差枚を本体と同じ補正後にする（⑦プレビュー・結果テキストの列と一致）。
         # 補正式は独自に書かず、本体の _PIPELINE_KEEP_VALS と _pipeline_calc_d の
         # ソースをそのまま注入する。並び画像は補正しない（従来どおり）。
         import inspect as _insp
         _calc_src = ("import pandas as pd\n"
                      f"_PIPELINE_KEEP_VALS = {sorted(_PIPELINE_KEEP_VALS)!r}\n"
-                     + _insp.getsource(_pipeline_calc_d))
+                     + _insp.getsource(_pipeline_calc_d_base).replace(
+                         "def _pipeline_calc_d_base(", "def _pipeline_calc_d(", 1))
         code = re.sub(r'^COL_CALC_D\s*=\s*(True|False)', 'COL_CALC_D = True',
                       code, flags=re.MULTILINE)
         code = code.replace("# __COL_CALC_D_INJECT__", _calc_src, 1)
@@ -13383,7 +13521,7 @@ def _art_zendai_image(diff_raw, hq_scale: float = _ART_ZENDAI_HQ,
                ★呼び出し側は引数を渡さないので⑦と⑧が必ず同じ倍率になる。
     """
     _st = _art_zendai_stat(diff_raw)
-    if _st is None or _st["avg_diff"] < _ART_ZENDAI_MIN_AVG:
+    if _st is None or _jk_val(_st, _st["avg_diff"]) < _ART_ZENDAI_MIN_AVG:
         return None
     _hq = hq_scale if hq_scale and hq_scale > 0 else 1.0
     _wr = (_st["win_count"] / _st["total_count"] * 100) if _st["total_count"] > 0 else 0.0
@@ -13664,7 +13802,7 @@ def _cmt_machine_stat(df, diff_raw, name: str) -> "dict | None":
     if not _ds:
         return None
     return {"name": name, "total": len(_ds), "plus": sum(1 for x in _ds if x > 0),
-            "avg": int(round(sum(_ds) / len(_ds))), "max": max(_ds),
+            "avg": int(round(sum(_ds) / len(_ds))), **_jk_of(_ds), "max": max(_ds),
             "n10k": sum(1 for x in _ds if x >= _ART_CMT_MAN),
             "n5k": sum(1 for x in _ds if x >= 5000),
             "n3k": sum(1 for x in _ds if x >= 3000),
@@ -13776,7 +13914,7 @@ def _art_cmt_facts_zendai(df, diff_raw, zen_names, kojin_zen) -> dict:
         "many": [m for m in _ms if m["total"] >= _ART_CMT_MANY],
         "few": [m for m in _ms if m["total"] <= _ART_CMT_FEW],
         "by_max": sorted(_ms, key=lambda m: -m["max"]),
-        "by_avg": sorted(_ms, key=lambda m: -m["avg"]),
+        "by_avg": sorted(_ms, key=lambda m: -_jk_val(m, m["avg"])),
         "all_plus": [m for m in _ms if m["all_plus"]],
         "has_minus": [m for m in _ms if not m["all_plus"]],
         "n10k": sum(m["n10k"] for m in _ms),          # ★全台系内の万枚台数
@@ -13837,6 +13975,7 @@ def _art_cmt_facts_narabi(df, diff_raw, nami, retsu_bans, osu_names) -> dict:
         _mac = (_x.get("machine") or "").strip()
         _items.append({"count": _c, "machine": _mac,
                        "avg": int(_x.get("avg_diff") or 0),
+                       **({"_jk": _x["_jk"]} if _x.get("_jk") is not None else {}),
                        "is_osu": _mac in _osu})
     _by_cnt: "dict[int, int]" = {}
     for _i in _items:
@@ -13861,7 +14000,7 @@ def _art_cmt_facts_narabi(df, diff_raw, nami, retsu_bans, osu_names) -> dict:
         "n_osu_boxes": sum(1 for i in _items if i["is_osu"]),
         "n_retsu": len(_retsu),
         # ★平均差枚は「突出条件を満たす1件」だけを候補③へ渡す（曖昧な判断をしない）
-        "top_avg": max(_items, key=lambda i: i["avg"]) if _items else None,
+        "top_avg": max(_items, key=lambda i: _jk_val(i, i["avg"])) if _items else None,
         "items": _items,
     }
 
@@ -13993,6 +14132,7 @@ def _art_cmt_facts_summary(diff_raw, f_zen, f_high, f_nami) -> "dict | None":
     _dl = _zendai_diff_list(diff_raw)
     return {
         "total_diff": _st["total_diff"], "avg_diff": _st["avg_diff"],
+        **({"_jk": _st["_jk"]} if "_jk" in _st else {}),
         "total_count": _st["total_count"],
         "c1k": sum(1 for x in _dl if x >= 1000),
         "c3k": sum(1 for x in _dl if x >= 3000),
@@ -14337,8 +14477,9 @@ def _art_cmt_cands_summary(f) -> "list[str]":
                        f"+5,000枚オーバーが{_cmt_n(f['c5k'])}台" if f["c5k"] else "",
                        f"+1,000枚オーバーが{_cmt_n(f['c1k'])}台" if f["c1k"] else ""],
                       sep="、")
-    _grade = ("大幅プラス" if f["avg_diff"] >= 250
-              else "好成績" if f["avg_diff"] >= 150 else "プラス")
+    _gav = _jk_val(f, f["avg_diff"])   # 等級の判定は従来の補正後平均（表示する数値は元の差枚）
+    _grade = ("大幅プラス" if _gav >= 250
+              else "好成績" if _gav >= 150 else "プラス")
     _mix = _cmt_join([f"全台系濃厚機種が{_cmt_n(f['n_zen'])}機種" if f["n_zen"] else "",
                       f"高配分機種が{_cmt_n(f['n_high'])}機種" if f["n_high"] else "",
                       f"並び仕掛けが{_cmt_n(f['n_nami'])}箇所" if f["n_nami"] else ""],
@@ -14395,12 +14536,12 @@ def _art_cmt_ck_logical(sec: str, idx: int, store: str) -> str:
 
 def _art_ck_series_cands(stats, label: str) -> "list[str | None]":
     """全台系／ニブイチ系の候補①②③。stats は _cmt_machine_stat() の結果（平均差枚あり）。"""
-    _ms = sorted([m for m in (stats or []) if m], key=lambda m: -m["avg"])
+    _ms = sorted([m for m in (stats or []) if m], key=lambda m: -_jk_val(m, m["avg"]))
     if not _ms:
         return [None, None, None]
     _n = len(_ms)                    # 「○機種」は判定に該当した全機種数のまま
     # 文中へ出すのは平均差枚がプラスの機種だけ・大きい順に最大3機種
-    _show = [m for m in _ms if m["avg"] > 0][:_ART_CMT_CK_SHOW_MAX]
+    _show = [m for m in _ms if _jk_val(m, m["avg"]) > 0][:_ART_CMT_CK_SHOW_MAX]
     if not _show:
         _c1 = _c2 = None             # プラスの機種が無ければ候補①②は「対象データなし」
     else:
@@ -14433,7 +14574,7 @@ def _art_ck_narabi_cands(items, retsu_macs) -> "list[str | None]":
     _n_big = sum(1 for i in _boxes if int(i.get("count") or 0) >= 3)
     _c1 = None
     if _boxes:
-        _by_avg = sorted(_boxes, key=lambda i: -int(i.get("avg") or 0))
+        _by_avg = sorted(_boxes, key=lambda i: -_jk_val(i, int(i.get("avg") or 0)))
         _macs = list(dict.fromkeys(i["machine"].strip() for i in _by_avg))
         _top = _by_avg[0]
         _tail = f"{_top['machine'].strip()}は平均差枚{_cmt_exact(_top.get('avg') or 0)}"
@@ -14477,13 +14618,14 @@ def _art_osu_high_list(pr, osu_machines) -> "list[dict]":
             continue
         for _k in (_nm, _art_osu_norm(_nm)):
             if _k and _k not in _kind:
-                _kind[_k] = (_kd, _av)
+                _kind[_k] = (_kd, _av, _it.get("_jk"))
     _out, _seen = [], set()
     for _m in _osu:
         _hit = _kind.get(_m) or _kind.get(_art_osu_norm(_m))
         if _hit and _hit[0] == "high" and _m not in _seen:
             _seen.add(_m)
-            _out.append({"name": _m, "avg": _hit[1]})
+            _out.append({"name": _m, "avg": _hit[1],
+                         **({"_jk": _hit[2]} if _hit[2] is not None else {})})
     return _out
 
 
@@ -14496,7 +14638,7 @@ def _art_ck_osusume_cands(f_osu, osu_high=None) -> "list[str | None]":
     """
     _all = [r for r in ((f_osu or {}).get("by_machine_max") or [])]
     _rows = [r for r in _all if int(r["diff"]) > 0][:_ART_CMT_CK_OSU_MAX]
-    _hi = sorted([h for h in (osu_high or []) if h.get("name")], key=lambda h: -int(h.get("avg") or 0))
+    _hi = sorted([h for h in (osu_high or []) if h.get("name")], key=lambda h: -_jk_val(h, int(h.get("avg") or 0)))
     _hi_names = list(dict.fromkeys(str(h["name"]) for h in _hi))
     _back = next((r for r in _all if str(r["name"]) not in set(_hi_names)
                   and int(r["diff"]) > 0), None)
@@ -19069,6 +19211,7 @@ def show_auto_page(with_slump: bool = False) -> None:
     if uploaded is None and _tb_uploaded is not None:
         uploaded = _tb_uploaded
         st.caption(f"📈 自動取得データを使用中: `{uploaded.name}`（手動でアップロードすると優先されます）")
+    _raw_diff_set_source(uploaded)   # 差枚補正なしの対象ページだけ（それ以外は何もしない）
 
     # 同じExcelが再アップロードされたら前回の入力値を復元（rerunなし・同レンダリング内で反映）
     if uploaded is not None:
@@ -20510,7 +20653,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                             _zen_pv_items: list[tuple[int, str, object]] = []
                             _xpost_kz_avg: dict[str, int] = {}   # X投稿の並び順用：②個別全台系の画像名→平均差枚
                             for _item in _prev_result.get("zen_dai_list", []):
-                                _zen_pv_items.append((_item.get("all_avg_diff", 0), "pipeline", _item))
+                                _zen_pv_items.append((_jk_val(_item, _item.get("all_avg_diff", 0)), "pipeline", _item))
                             if kojin_enabled and _pv_df is not None and _pv_diff is not None:
                                 for _km in kojin_zentai_machines:
                                     _km = _km.strip()
@@ -20521,7 +20664,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                                         continue
                                     _kdr = _pv_diff.loc[_pv_df[_pv_df["機種名"] == _km].index].reset_index(drop=True)
                                     _kavg = int(round(_kdr.mean()))
-                                    _zen_pv_items.append((_kavg, "kojin", (_km, _kgrp, _kdr)))
+                                    _zen_pv_items.append((_jk_or(_kdr, _kavg), "kojin", (_km, _kgrp, _kdr)))
                                     _xpost_kz_avg[f"{_km}.jpg"] = _kavg
                             for _avg, _typ, _data in sorted(_zen_pv_items, key=lambda x: x[0], reverse=True):
                                 if _typ == "pipeline":
@@ -20535,7 +20678,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                             # ─ ② 高配分（平均差枚 大→小・個別優秀台を含む）─
                             def _hr_sort_key(x):
                                 if "all_avg_diff" in x:
-                                    return x["all_avg_diff"]
+                                    return _jk_val(x, x["all_avg_diff"])
                                 return int(round(sum(x["diffs"]) / len(x["diffs"]))) if x.get("diffs") else 0
                             _hr_pv_items: list[tuple[int, str, object]] = []
                             for _item in _prev_result.get("high_ratio_list", []):
@@ -20572,7 +20715,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                                     if _kgrp_p.empty:
                                         continue   # 全台除外 → 画像を作らない
                                     _kavg = int(round(_kdr_all.mean()))
-                                    _hr_pv_items.append((_kavg, "kojin", (_km, _kgrp_p)))
+                                    _hr_pv_items.append((_jk_or(_kdr_all, _kavg), "kojin", (_km, _kgrp_p)))
                             for _avg, _typ, _data in sorted(_hr_pv_items, key=lambda x: x[0], reverse=True):
                                 if _typ == "pipeline":
                                     _fn = f"{_make_safe_fn(_data['name'])}_高配分.jpg"
@@ -23185,7 +23328,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                             _m_exec_ban_map_e[_mfn_e] = [int(b) for b in _mg_e["台番"].tolist()]
                             _bl_kind_e[_mfn_e] = "zen"
                             _m_log(f"  ✅ 全台「{_km_e}」({len(_mg_e)}台)")
-                            _m_zen.append({"name": _km_e, "count": int((_md_e > 0).sum()), "total": len(_mg_e), "diffs": sorted([int(d) for d in _md_e.tolist() if int(d) >= 1000], reverse=True), "all_avg_diff": int(round(_md_e.mean()))})
+                            _m_zen.append({"name": _km_e, "count": int((_md_e > 0).sum()), "total": len(_mg_e), "diffs": sorted([int(d) for d in _md_e.tolist() if int(d) >= 1000], reverse=True), "all_avg_diff": int(round(_md_e.mean())), **_jk_of(_md_e)})
 
                         # ② 個別画像 - 優秀台
                         _me_cfg = get_store_config(store)
@@ -23293,7 +23436,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                             _m_log(f"  ✅ 優秀台「{_metit}」({len(_mgp_e)}台)")
                             _mga_all_e = _mga_e
                             _mda_all_e = _mda_e
-                            _m_high.append({"name": _km_e, "count": int((_mda_all_e > 0).sum()), "total": len(_mga_all_e), "diffs": sorted([int(d) for d in _mda_e.tolist() if int(d) >= 1000], reverse=True), "all_avg_diff": int(round(_mda_all_e.mean())), "has_image": True, "is_yushu": True})
+                            _m_high.append({"name": _km_e, "count": int((_mda_all_e > 0).sum()), "total": len(_mga_all_e), "diffs": sorted([int(d) for d in _mda_e.tolist() if int(d) >= 1000], reverse=True), "all_avg_diff": int(round(_mda_all_e.mean())), **_jk_of(_mda_all_e), "has_image": True, "is_yushu": True})
 
                         # 個別機種の優秀台ピックアップ（貼った台番のみ・ピンクバーなし）
                         for _pk_tit_e, _pk_bans_e in (_collect_kojin_pick(store) if kojin_enabled
@@ -24990,7 +25133,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                             "count":        int((_kdr > 0).sum()),
                             "total":        len(_kgrp),
                             "diffs":        sorted([int(d) for d in _kdr.tolist() if int(d) >= 1000], reverse=True),
-                            "all_avg_diff": int(round(_kdr.mean())),
+                            "all_avg_diff": int(round(_kdr.mean())), **_jk_of(_kdr),
                             "bans":         [int(b) for b in _kgrp["台番"].tolist()],
                         })
                         _log(f"  ✅ 個別(全台)「{_km}」({len(_kgrp)}台)")
@@ -25034,7 +25177,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                                 "count":        int((_kdr_all > 0).sum()),
                                 "total":        len(_kgrp_all),
                                 "diffs":        sorted([int(d) for d in _kdr_p.tolist() if int(d) >= 1000], reverse=True),
-                                "all_avg_diff": int(round(_kdr_all.mean())),
+                                "all_avg_diff": int(round(_kdr_all.mean())), **_jk_of(_kdr_all),
                                 "has_image":    False,
                                 "is_yushu":     True,
                                 "bans_all":     _ball_ky_e,
@@ -25050,7 +25193,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                             "count":        int((_kdr_all > 0).sum()),
                             "total":        len(_kgrp_all),
                             "diffs":        sorted([int(d) for d in _kdr_p.tolist() if int(d) >= 1000], reverse=True),
-                            "all_avg_diff": int(round(_kdr_all.mean())),
+                            "all_avg_diff": int(round(_kdr_all.mean())), **_jk_of(_kdr_all),
                             "has_image":    True,
                             "is_yushu":     True,
                             # ban_map（スランプ合成）用: 除外後の掲載台番
@@ -25134,7 +25277,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                                 "count":        int((_pk_full_dr > 0).sum()),
                                 "total":        int(len(_pk_full_idx)),
                                 "diffs":        _pk_1k,
-                                "all_avg_diff": int(round(_pk_full_dr.mean())),
+                                "all_avg_diff": int(round(_pk_full_dr.mean())), **_jk_of(_pk_full_dr),
                                 "has_image":    False,
                                 "always_show_avg": True,
                                 "bans":         [int(b) for b in _pk_df_k[_pk_m_mask]["台番"].tolist()],
@@ -25283,7 +25426,7 @@ def show_auto_page(with_slump: bool = False) -> None:
             if result["ok"]:
                 def _hr_avg_k(x):
                     if "all_avg_diff" in x:
-                        return x["all_avg_diff"]
+                        return _jk_val(x, x["all_avg_diff"])
                     return int(round(sum(x["diffs"]) / len(x["diffs"]))) if x.get("diffs") else 0
                 _order: list[str] = []
                 _df_res = result.get("df")
@@ -25291,7 +25434,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                 # ① 全台系（avg_diff 降順・個別全台系を含む）
                 _zen_ord: list[tuple[int, str]] = []
                 for _oi in result.get("zen_dai_list", []):
-                    _zen_ord.append((_oi.get("all_avg_diff", 0), f"{_make_safe_fn(_oi['name'])}.jpg"))
+                    _zen_ord.append((_jk_val(_oi, _oi.get("all_avg_diff", 0)), f"{_make_safe_fn(_oi['name'])}.jpg"))
                 if kojin_enabled and _df_res is not None and _dr_res is not None:
                     for _km in kojin_zentai_machines:
                         _km = _km.strip()
@@ -25301,7 +25444,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                         if len(_kgi) == 0:
                             continue
                         _kavg = int(round(_dr_res.loc[_kgi].mean()))
-                        _zen_ord.append((_kavg, f"{_make_safe_fn(_km)}.jpg"))
+                        _zen_ord.append((_jk_or(_dr_res.loc[_kgi], _kavg), f"{_make_safe_fn(_km)}.jpg"))
                 for _, _fn in sorted(_zen_ord, key=lambda x: x[0], reverse=True):
                     if _fn not in _order:
                         _order.append(_fn)
@@ -26396,6 +26539,7 @@ def show_auto_article_page() -> None:
     if uploaded is None and _art_tb_uploaded is not None:
         uploaded = _art_tb_uploaded
         st.caption(f"📈 自動取得データを使用中: `{uploaded.name}`（手動でアップロードすると優先されます）")
+    _raw_diff_set_source(uploaded)   # 差枚補正なしの対象ページだけ（それ以外は何もしない）
 
     if uploaded is not None:
         st.session_state["art_current_excel"] = uploaded.name
@@ -27558,7 +27702,7 @@ def show_auto_article_page() -> None:
                             # ① 全台系（avg_diff 降順・个別全台系を含む）
                             _azitems: list[tuple[int, str, object]] = []
                             for _it in _art_pr.get("zen_dai_list", []):
-                                _azitems.append((_it.get("all_avg_diff", 0), "pipeline", _it))
+                                _azitems.append((_jk_val(_it, _it.get("all_avg_diff", 0)), "pipeline", _it))
                             if kojin_enabled and _apdf is not None and _apdi is not None:
                                 for _km in kojin_zentai_machines:
                                     _km = _km.strip()
@@ -27568,7 +27712,7 @@ def show_auto_article_page() -> None:
                                     _kg = _kg_src.copy().reset_index(drop=True)
                                     if _kg.empty: continue
                                     _kd = _apdi.loc[_kg_src.index].reset_index(drop=True)
-                                    _azitems.append((int(round(_kd.mean())), "kojin", (_km, _kg, _kd)))
+                                    _azitems.append((_jk_or(_kd, int(round(_kd.mean()))), "kojin", (_km, _kg, _kd)))
                                     _art_cmt_zen_manual.append(_km_base)
                             for _av, _tp, _da in sorted(_azitems, key=lambda x: x[0], reverse=True):
                                 if _tp == "pipeline":
@@ -27585,7 +27729,7 @@ def show_auto_article_page() -> None:
                                         if str(b).split(".")[0].lstrip("-").isdigit()]
                             # ② 高配分（avg_diff 降順・个別優秀台を含む）
                             def _ahrk(x):
-                                return x["all_avg_diff"] if "all_avg_diff" in x else (int(round(sum(x["diffs"])/len(x["diffs"]))) if x.get("diffs") else 0)
+                                return _jk_val(x, x["all_avg_diff"]) if "all_avg_diff" in x else (int(round(sum(x["diffs"])/len(x["diffs"]))) if x.get("diffs") else 0)
                             _ahitems: list[tuple[int, str, object]] = []
                             for _it in _art_pr.get("high_ratio_list", []):
                                 _ahitems.append((_ahrk(_it), "pipeline", _it))
@@ -27620,7 +27764,7 @@ def show_auto_article_page() -> None:
                                             _ky_keep = ~_kgp["台番"].apply(lambda b: int(b) in _ky_ex)
                                             _kgp = _kgp[_ky_keep.values].copy().reset_index(drop=True)
                                     if _kgp.empty: continue   # 全台除外 → 画像を作らない
-                                    _ahitems.append((int(round(_kda.mean())), "kojin", (_km, _kgp)))
+                                    _ahitems.append((_jk_or(_kda, int(round(_kda.mean()))), "kojin", (_km, _kgp)))
                                     _art_cmt_high_manual.append(_km_base)
                             for _av, _tp, _da in sorted(_ahitems, key=lambda x: x[0], reverse=True):
                                 if _tp == "pipeline":
@@ -28806,6 +28950,7 @@ def show_auto_article_page() -> None:
                 _ck_nami = [{"machine": (_x.get("machine") or "").strip(),
                              "count": _x.get("count"),
                              "avg": int(_x.get("avg_diff") or 0),
+                             **({"_jk": _x["_jk"]} if _x.get("_jk") is not None else {}),
                              "plus": _x.get("plus")}
                             for _x in (_cmt_src.get("nami") or [])]
                 _ck_b2m = {}
@@ -29192,7 +29337,7 @@ def show_auto_article_page() -> None:
                             "count":        int((_kdr > 0).sum()),
                             "total":        len(_kgrp),
                             "diffs":        sorted([int(d) for d in _kdr.tolist() if int(d) >= 1000], reverse=True),
-                            "all_avg_diff": int(round(_kdr.mean())),
+                            "all_avg_diff": int(round(_kdr.mean())), **_jk_of(_kdr),
                             "bans":         [int(b) for b in _kgrp["台番"].tolist()],
                         })
                         _log(f"  ✅ 個別(全台)「{_km}」({len(_kgrp)}台)")
@@ -29225,7 +29370,7 @@ def show_auto_article_page() -> None:
                             "count":        int((_kdr_all > 0).sum()),
                             "total":        len(_kgrp_all),
                             "diffs":        sorted([int(d) for d in _kdr_p2.tolist() if int(d) >= 1000], reverse=True),
-                            "all_avg_diff": int(round(_kdr_all.mean())),
+                            "all_avg_diff": int(round(_kdr_all.mean())), **_jk_of(_kdr_all),
                         })
                         # 🎯掲載台を選ぶ（②個別・優秀台）: 抽出後・画像生成前に台番単位で除外。
                         # プレビューと同じ安定キー（機種名＋除外前のソート済み台番集合）を使う。
@@ -30471,7 +30616,7 @@ def show_auto_article_page() -> None:
                     #   +49枚以下 → 画像自体を作らない（⑧が前回分を _rm_stale_image で削除）
                     if store in _ART_ZENDAI_STORES and not _art_rank_blk:
                         _zd_st_wp = _art_zendai_stat(result.get("diff_raw")) or {}
-                        _zd_avg_wp = _zd_st_wp.get("avg_diff")
+                        _zd_avg_wp = _jk_val(_zd_st_wp, _zd_st_wp.get("avg_diff"))   # 判定は従来の補正後平均
                         if _zd_avg_wp is not None and _zd_avg_wp >= _ART_ZENDAI_TOP_MIN_AVG:
                             _art_wp_pl["zendai_top"] = [_ART_ZENDAI_FN]
                             # 画像の直前へ H2「総差枚±N枚」（_ART_ZENDAI_TOP_H2_STORES だけ）。

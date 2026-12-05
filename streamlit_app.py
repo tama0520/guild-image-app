@@ -11278,6 +11278,54 @@ def _xpost_add_mode(store: str) -> bool:
             and st.session_state.get("page") in _XPOST_ADD_PAGES)
 
 
+# 4店舗追加分のうち上野本館・上野新館・新小岩だけ（秋葉原・スロバース用は対象外・2026-12-05）：
+# 列の中で幅の狭い素材（例：ヴァルヴレイヴ2 1080px の下の 991px の表）を、縦横比を保ったまま列の幅へ拡大して
+# 左右の白余白をなくす。完成画像プレビューと⑧の 001.jpg〜 の両方で同じ計算を使う（保存する配置・寸法は変えない）。
+_XPOST_WIDE_STORES: "frozenset[str]" = frozenset({"上野本館", "上野新館", "新小岩"})
+_XPOST_WIDE_MAX = 1.25    # 拡大は列の幅との差が 25% まで（それより狭い素材は従来どおり中央・左右は白）
+
+
+def _xpost_wide_mode(store: str) -> bool:
+    """列の幅へ拡大する店舗か（_xpost_add_mode のうち上野本館・上野新館・新小岩だけ）。"""
+    return store in _XPOST_WIDE_STORES and _xpost_add_mode(store)
+
+
+def _xpost_widen_sizes(layout: dict, sizes: dict) -> dict:
+    """配置した素材ごとの、列の幅へ拡大した後の寸法（拡大しない素材は元の寸法のまま）。
+    列の幅＝その列で一番幅の広い素材の幅（plan_frame と同じ）。高さは縦横比を保って計算する。"""
+    out = {i: tuple(v) for i, v in sizes.items()}
+    for _fr in (layout or {}).get("frames") or []:
+        for _c in _fr.get("cols") or []:
+            _its = [i for i in (_c.get("items") or []) if i in sizes]
+            if not _its:
+                continue
+            _W = max(int(sizes[i][0]) for i in _its)
+            for _i in _its:
+                _w, _h = int(sizes[_i][0]), int(sizes[_i][1])
+                if 0 < _w < _W and _W / _w <= _XPOST_WIDE_MAX:
+                    out[_i] = (_W, max(1, int(round(_h * _W / _w))))
+    return out
+
+
+def _xpost_widen_img(img: "Image.Image", size: tuple) -> "Image.Image":
+    """素材を横幅優先で size へ合わせる：縦横比を保ったまま幅を size の幅にそろえ、高さが余れば上下を中央で
+    最小限切り取り、足りなければ上下だけ白で埋める（左右に白は出さない・歪ませない）。同じ寸法ならそのまま返す。"""
+    _W, _H = int(size[0]), int(size[1])
+    _w, _h = img.size
+    if (_w, _h) == (_W, _H):
+        return img
+    _nh = max(1, int(round(_h * _W / _w)))
+    _im = img.convert("RGB").resize((_W, _nh), Image.LANCZOS)
+    if _nh == _H:
+        return _im
+    if _nh > _H:
+        _t = (_nh - _H) // 2
+        return _im.crop((0, _t, _W, _t + _H))
+    _cv = Image.new("RGB", (_W, _H), (255, 255, 255))
+    _cv.paste(_im, (0, (_H - _nh) // 2))
+    return _cv
+
+
 def _xpost_on(store: str) -> bool:
     """X投稿用の画像結合を使う店舗か（スロバース用の全店舗＋_xpost_add_mode の4店舗×スランプ付き）。"""
     return _is_sloverse_store(store) or _xpost_add_mode(store)
@@ -11393,15 +11441,19 @@ def _xpost_frame_jpegs(store: str, layout: dict, imgs: dict, sizes: dict) -> lis
     cache = st.session_state.setdefault(f"_xpost_render_{store}", {})
     _sig_all = tuple((i, id(imgs[i])) for i in _xl.placed_ids(layout))
     _plain = _xpost_add_mode(store)       # 4店舗追加分だけ余白の地を白（スロバース用は近未来背景のまま）
+    _wide = _xpost_wide_mode(store)       # 上野本館・上野新館・新小岩だけ：狭い素材を列の幅へ拡大
+    _wsz = _xpost_widen_sizes(layout, sizes) if _wide else sizes
     out = []
     for _fi, _fr in enumerate(layout["frames"]):
-        _g = _xl.plan_frame(_fr["cols"], sizes)
+        _g = _xl.plan_frame(_fr["cols"], _wsz)
         if _g is None:
             continue
         _ck = (json.dumps(_fr, ensure_ascii=False, sort_keys=True), _sig_all,
-               getattr(_xl, "RENDER_VERSION", "") + ("|plain" if _plain else ""))
+               getattr(_xl, "RENDER_VERSION", "") + ("|plain" if _plain else "") + ("|wide" if _wide else ""))
         if _ck not in cache:
-            _img = _xl.render_frame(_g, imgs, plain=_plain)
+            _ims = ({_p[0]: _xpost_widen_img(imgs[_p[0]], _wsz[_p[0]]) for _p in _g["place"]}
+                    if _wide else imgs)
+            _img = _xl.render_frame(_g, _ims, plain=_plain)
             if len(cache) > 12:
                 cache.clear()
             cache[_ck] = _xl.encode_jpeg(_img)
@@ -12461,11 +12513,14 @@ def _xpost_finalize_add(store: str, output_dir: str, final_dir: str, excel_name:
     # 2026-12-05：寸法が確定時と少し違う素材（例：⑧の並び画像は外部スクリプトで描くため⑥より数％大きい）は止めずに、
     # 縦横比を保ったまま確定時の寸法へ収めて使う（余りは白）。配置計算は確定時の寸法のまま＝完成プレビューと同じ割り付け。
     # 許容範囲（_xpost_fit_ok）を超える素材・確定時の寸法が記録に無い素材は、従来どおり作らない。
+    # 上野本館・上野新館・新小岩（_xpost_wide_mode）は、寸法違いの素材も横幅優先（_xpost_widen_img）で合わせる。
+    _wide = _xpost_wide_mode(store)
     _fit = []
     for _i in diff:
         _rsz = tuple((rec.get("sizes") or {}).get(_i, ()))
         if len(_rsz) == 2 and _xpost_fit_ok(sizes[_i], _rsz):
-            imgs[_i] = _xpost_fit_to_size(imgs[_i], _rsz)
+            if not _wide:                  # 秋葉原：従来どおり確定時の寸法へ収める（横幅優先は下でまとめて行う）
+                imgs[_i] = _xpost_fit_to_size(imgs[_i], _rsz)
             sizes[_i] = tuple(int(_v) for _v in _rsz)
             _fit.append(_i)
     diff = [i for i in diff if i not in _fit]
@@ -12474,9 +12529,17 @@ def _xpost_finalize_add(store: str, output_dir: str, final_dir: str, excel_name:
                    "（従来の画像・結果テキストは出力済み。プレビューを作り直して配置を確定してください）：" + "、".join(
                        f"{i}（確定時{_rs.get(i)}→今回{sizes[i]}）" for i in diff))
         return _done(None)
-    if _fit:
+    if _fit and _wide:
+        st.caption("ℹ️ X投稿用：確定時と寸法が少し違う素材は、縦横比を保ったまま横幅をそろえて結合しました"
+                   "（個別画像そのものは変えていません）：" + "、".join(_fit))
+    elif _fit:
         st.caption("ℹ️ X投稿用：確定時と寸法が少し違う素材は、縦横比を保ったまま確定時の寸法へ収めて結合しました"
                    "（個別画像そのものは変えていません）：" + "、".join(_fit))
+    if _wide:
+        # 完成画像プレビューと同じ計算：確定時の寸法から列の幅へ拡大した寸法を求め、⑧の素材を横幅優先で合わせる
+        sizes = _xpost_widen_sizes(lay, {i: sizes[i] for i in used})
+        for _i in used:
+            imgs[_i] = _xpost_widen_img(imgs[_i], sizes[_i])
     _n_out = sum(1 for _fr in lay["frames"] if _xl.plan_frame(_fr["cols"], sizes) is not None)
     _clash = [_f for _f in _foreign if int(_f[:3]) <= _n_out]
     if _clash:

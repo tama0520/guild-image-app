@@ -1972,6 +1972,24 @@ def _jd(s):
     return pd.to_numeric(_s, errors="coerce").apply(_pipeline_calc_d_base)
 
 
+# 表示用（各台の差枚だけ）の上限。3対象（_raw_diff_on）で、各台の差枚を画像・プレビュー・結果テキスト・
+# 記事コメントに出すときだけ min(元の差枚, 19,000) にする。平均・合計・判定には使わない（従来の補正の
+# 加算・50枚丸めは使わない）。対象外は入力をそのまま返す。
+_RAW_DIFF_DISP_CAP = 19000
+
+
+def _cap_disp(v):
+    """各台の差枚の表示値。対象では +19,000枚を超える値だけ 19,000 にする。それ以外・欠損・数値以外はそのまま。"""
+    if not _raw_diff_on():
+        return v
+    try:
+        if pd.isna(v):
+            return v
+        return _RAW_DIFF_DISP_CAP if int(v) > _RAW_DIFF_DISP_CAP else v
+    except Exception:
+        return v
+
+
 def _jdv(v):
     """判定・並べ替え専用の台ごとの差枚（1台分）。対象外は v をそのまま返す。**表示には使わない。**"""
     if not _raw_diff_on():
@@ -2817,7 +2835,7 @@ def _format_display_cols(df: pd.DataFrame) -> pd.DataFrame:
     if "ゲーム数" in df.columns:
         df["ゲーム数"] = df["ゲーム数"].apply(lambda v: fmt_games(round_games(v)))
     if "差枚" in df.columns:
-        df["差枚"] = df["差枚"].apply(fmt_diff)
+        df["差枚"] = df["差枚"].apply(lambda v: fmt_diff(_cap_disp(v)))   # 各台：3対象は +19,000枚上限
     return df
 
 
@@ -8752,7 +8770,7 @@ def _mogu_kabu_report_text(date, zen_dai_list: list, high_ratio_list: list, nami
              for _it in jug_sue_data or []]
     # 4Fの優秀台：・【台番番台】機種名→差枚（差枚プラスの台だけ・差枚の多い順・同値は入力順）。
     # 差枚は総差枚と同じ diff_raw（台番一覧と同じ台）。「番台」はこの4Fの行だけに付ける
-    _f4 = [f"・【{_r['ban']}番台】{_r['name']}→{_fmt_diff(_r['diff'])}"
+    _f4 = [f"・【{_r['ban']}番台】{_r['name']}→{_fmt_diff(_cap_disp(_r['diff']))}"
            for _r in _mogu_kabu_f4_rows(store_name, df, diff_raw)]
     for _head, _rows in (("☆優秀機種", _zen), ("🔴高配分機種", _high), ("♦列", _retsu), ("♦並び", _nami),
                          ("🟨末尾", _sue), (_MOGU_KABU_F4_TITLE, _f4)):
@@ -9022,6 +9040,7 @@ def _format_diffs(diffs: list[int], wrap: int = 3) -> str:
     """差枚リストを重複×N統合・wrap台ごと折り返しフォーマット"""
     if not diffs:
         return ""
+    diffs = [_cap_disp(d) for d in diffs]   # 各台：3対象は +19,000枚上限（同じ表示値は ×N にまとめる）
     tokens: list[str] = []
     i = 0
     while i < len(diffs):
@@ -9415,7 +9434,7 @@ def generate_report_text(
         def _plus1000_lines(_item) -> list[str]:
             # 末尾サマリー直下に、その末尾の+1,000枚以上台を差枚降順で追加（0台なら追加しない）。
             # 整形・機種名・差枚は「その他の優秀台」と同一（_item_emoji / _fmt_diff / 変換済み機種名）
-            return [f"{_item_emoji}【{_p['ban']}番台】{_p['name']}→{_fmt_diff(_p['diff'])}"
+            return [f"{_item_emoji}【{_p['ban']}番台】{_p['name']}→{_fmt_diff(_cap_disp(_p['diff']))}"
                     for _p in _item.get("plus1000", [])]
 
         if suebangai_data:
@@ -9444,7 +9463,7 @@ def generate_report_text(
         _item_emoji = STORE_REC_CONFIG.get(store_name, {}).get("item_emoji", "🚩").replace("🚩", "・")
         return "\n".join(
             ["👑バラエティの優秀台"] +
-            [f"{_item_emoji}【{_p['ban']}番台】{_p['name']}→{_fmt_diff(_p['diff'])}"
+            [f"{_item_emoji}【{_p['ban']}番台】{_p['name']}→{_fmt_diff(_cap_disp(_p['diff']))}"
              for _p in variety_excellent])
 
     def excellent_section(extra_names: "frozenset | set" = frozenset(), keep_sue: bool = False,
@@ -9494,9 +9513,9 @@ def generate_report_text(
             return "（なし）"
         sorted_items = sorted(filtered, key=lambda x: _jdv(x["diff"]), reverse=True)
         lines = [
-            f"{_item_emoji}【{item['ban']}番台】{item['name']}→{_fmt_diff(item['diff'])}"
+            f"{_item_emoji}【{item['ban']}番台】{item['name']}→{_fmt_diff(_cap_disp(item['diff']))}"
             if item.get("ban") is not None
-            else f"{_item_emoji}{item['name']}→{_fmt_diff(item['diff'])}"
+            else f"{_item_emoji}{item['name']}→{_fmt_diff(_cap_disp(item['diff']))}"
             for item in sorted_items
         ]
         return "\n".join(lines)
@@ -9848,7 +9867,7 @@ def generate_report_text(
         # 🏆バラエティの優秀台（既存 variety_excellent の対象・順番のまま・機種名(NNNN番台)→差枚）
         if variety_excellent:
             _L += ["🏆バラエティの優秀台"]
-            _L += [f"{_p['name']}({_p['ban']}番台)→{_fmt_diff(_p['diff'])}" for _p in variety_excellent]
+            _L += [f"{_p['name']}({_p['ban']}番台)→{_fmt_diff(_cap_disp(_p['diff']))}" for _p in variety_excellent]
             _L += [""]
         # 🏆その他の単品優秀台（既存 excellent_section の対象・順番のまま、行の書式だけ変える）
         # 末尾一覧の+1,000枚台（画像側では「その他」から外されている）を単品欄の候補へ戻す。
@@ -10547,6 +10566,10 @@ def _patch_and_run_narabi(
     # （⑦の _add_prob_col と同じ）。表示ゲーム数の50G丸め・列画像は従来どおり。
     if narabi_raw_prob:
         code = re.sub(r'^NARABI_RAW_PROB\s*=\s*(True|False)', 'NARABI_RAW_PROB = True',
+                      code, flags=re.MULTILINE)
+    # 3対象：各台の差枚の表示だけ +19,000枚を上限にする（総差枚・平均・判定は元のまま）。
+    if _raw_diff_on():
+        code = re.sub(r'^DISP_CAP\s*=\s*None', f'DISP_CAP = {_RAW_DIFF_DISP_CAP}',
                       code, flags=re.MULTILINE)
     # 差枚補正なしの対象（_raw_diff_on）は補正式を注入しない＝列・並びとも Pision の元の差枚のまま。
     if (col_ranges or narabi_calc_d) and not _raw_diff_on():
@@ -13719,6 +13742,11 @@ def _cmt_exact(v) -> str:
     return f"{int(v):+,}枚".replace("+-", "-")
 
 
+def _cmt_unit(v) -> str:
+    """個別台の差枚（_cmt_exact と同じ表記）。3対象は +19,000枚を上限にする（平均には使わない）。"""
+    return _cmt_exact(_cap_disp(v))
+
+
 def _cmt_over_k(v) -> str:
     """個別台の差枚を千単位へ切り捨てて「超」（公開8/27「+14000枚超」）。"""
     _k = int(abs(int(v)) // 1000) * 1000
@@ -14185,12 +14213,12 @@ def _art_cmt_cands_zendai(f) -> "list[str]":
     _c2 = []
     if f["n10k"]:
         _c2.append("仕掛けの数だけでなく質も抜かりナシ！ "
-                   + _cmt_join([f"{m['name']}から{_cmt_exact(m['max'])}"
+                   + _cmt_join([f"{m['name']}から{_cmt_unit(m['max'])}"
                                 for m in f["man_machines"][:3]])
                    + f"と、全台系濃厚機種だけで万枚オーバー台が{_cmt_n(f['n10k'])}台出現しました。")
     else:
         _c2.append(f"今回は万枚オーバー台こそ出ませんでしたが、"
-                   f"{_top['name']}から{_cmt_exact(_top['max'])}と大量出玉が出現！")
+                   f"{_top['name']}から{_cmt_unit(_top['max'])}と大量出玉が出現！")
     _c2.append(f"平均差枚も{_tavg['name']}が{_cmt_avg_over(_tavg['avg'])}"
                + (f"、{f['by_avg'][1]['name']}が{_cmt_avg_over(f['by_avg'][1]['avg'])}"
                   if len(f["by_avg"]) >= 2 else "")
@@ -14203,13 +14231,13 @@ def _art_cmt_cands_zendai(f) -> "list[str]":
     _c3 = [f"今回は{_cmt_n(_n)}機種が全台系濃厚となり、"
            + (f"{_size}仕掛けが用意されていました。" if _size else "仕掛けが用意されていました。")]
     if f["n10k"]:
-        _c3.append(_cmt_join([f"{m['name']}は{_cmt_exact(m['max'])}"
+        _c3.append(_cmt_join([f"{m['name']}は{_cmt_unit(m['max'])}"
                               for m in f["man_machines"][:2]])
                    + f"の万枚オーバー台を出しており、全台系濃厚機種だけで万枚が"
                      f"{_cmt_n(f['n10k'])}台出現する圧巻の結果に。")
     else:
         _c3.append(f"中でも{_tavg['name']}は平均{_cmt_avg_over(_tavg['avg'])}、"
-                   f"{_top['name']}からは{_cmt_exact(_top['max'])}の大量出玉が出現するなど、"
+                   f"{_top['name']}からは{_cmt_unit(_top['max'])}の大量出玉が出現するなど、"
                    f"濃い内容となっていました。")
     if f["has_minus"]:
         _c3.append("一方で不発台が混ざっている機種もありましたので、"
@@ -14268,17 +14296,17 @@ def _art_cmt_cands_high(f) -> "list[str]":
            f"幅広いコーナーにお宝台が用意されていました。"]
     if f["n10k"]:
         _c3.append("大量出玉も続出しており、"
-                   + _cmt_join([f"{m['name']}からは{_cmt_exact(m['max'])}"
+                   + _cmt_join([f"{m['name']}からは{_cmt_unit(m['max'])}"
                                 for m in f["man_machines"][:2]])
                    + "の万枚オーバー台が出現。"
                    + (f"+5,000枚オーバーの台も{_cmt_n(f['n5k'])}台と大いに盛り上がりました。"
                       if f["n5k"] else ""))
     elif f["n5k"]:
         _c3.append(f"大量出玉も飛び出しており、{f['by_max'][0]['name']}からは"
-                   f"{_cmt_exact(f['by_max'][0]['max'])}、+5,000枚オーバーの台も"
+                   f"{_cmt_unit(f['by_max'][0]['max'])}、+5,000枚オーバーの台も"
                    f"{_cmt_n(f['n5k'])}台確認することができました。")
     else:
-        _c3.append(f"最高は{f['by_max'][0]['name']}の{_cmt_exact(f['by_max'][0]['max'])}"
+        _c3.append(f"最高は{f['by_max'][0]['name']}の{_cmt_unit(f['by_max'][0]['max'])}"
                    f"となっていました。")
     _c3.append("高配分機種はどこを打ってもチャンスがありますので、"
                "データをチェックする際は幅広く候補を持っておきましょう。")
@@ -14363,13 +14391,13 @@ def _art_cmt_cands_osusume(f) -> "list[str]":
            else ("各種オススメ機種からも優秀台をピックアップ！" if _nb >= 2
                  else "オススメ機種からも優秀台をピックアップ！")]
     if _n == 1:
-        _c1.append(f"{_top['name']}から{_cmt_exact(_top['diff'])}の優秀台が出現していました。")
+        _c1.append(f"{_top['name']}から{_cmt_unit(_top['diff'])}の優秀台が出現していました。")
     else:
         _c1.append("今回は"
-                   + _cmt_join([f"{r['name']}から{_cmt_exact(r['diff'])}" for r in _picks])
+                   + _cmt_join([f"{r['name']}から{_cmt_unit(r['diff'])}" for r in _picks])
                    + "など、オススメ機種から大量出玉を確認できました！")
     if _man:
-        _c1.append(f"中でも{_man[0]['name']}の{_cmt_exact(_man[0]['diff'])}は万枚オーバーとなっており、"
+        _c1.append(f"中でも{_man[0]['name']}の{_cmt_unit(_man[0]['diff'])}は万枚オーバーとなっており、"
                    "オススメ機種を追いかけた方はチャンスを掴めた1日となっていました。")
     elif f["n5k"] >= 2:
         _c1.append(f"+5,000枚オーバーの台も{_cmt_n(f['n5k'])}台と、"
@@ -14380,7 +14408,7 @@ def _art_cmt_cands_osusume(f) -> "list[str]":
 
     # ── 候補② 各種オススメ横断型 ────────────────────────────────────
     _reps = [b for b in f["blocks"] if b.get("title")]
-    _rep_txt = _cmt_join([f"{b['title']}の{b['top']['name']}から{_cmt_exact(b['top']['diff'])}"
+    _rep_txt = _cmt_join([f"{b['title']}の{b['top']['name']}から{_cmt_unit(b['top']['diff'])}"
                           for b in _reps[:3]], sep="、")
     if _nb >= 2 and _rep_txt:
         _c2 = [f"{_rep_txt}と、各種オススメから優秀台が登場！"]
@@ -14390,7 +14418,7 @@ def _art_cmt_cands_osusume(f) -> "list[str]":
     elif _reps:
         _b0 = _reps[0]
         _c2 = [f"{_b0['title']}からは{_b0['top']['name']}の"
-               f"{_cmt_exact(_b0['top']['diff'])}など、"
+               f"{_cmt_unit(_b0['top']['diff'])}など、"
                f"{_cmt_n(_b0['n_units'])}台の優秀台を確認！"]
         _c2.append("オススメとして挙げられている機種は仕掛けの対象になりやすいため、"
                    "事前にチェックしておくのがおすすめです。")
@@ -14403,10 +14431,10 @@ def _art_cmt_cands_osusume(f) -> "list[str]":
            else "オススメ機種の優秀台をピックアップ。"]
     _b2 = _picks[:2]
     if _n == 1:
-        _c3.append(f"今回は{_top['name']}から{_cmt_exact(_top['diff'])}の優秀台が出現！")
+        _c3.append(f"今回は{_top['name']}から{_cmt_unit(_top['diff'])}の優秀台が出現！")
     else:
         _c3.append("今回は"
-                   + _cmt_join([f"{r['name']}から{_cmt_exact(r['diff'])}" for r in _b2])
+                   + _cmt_join([f"{r['name']}から{_cmt_unit(r['diff'])}" for r in _b2])
                    + "と目立った出玉を確認！")
     _c3.append(_ART_CMT_D_OUTRO)
     return ["\n".join(_c1), "\n".join(_c2), "\n".join(_c3)]
@@ -14418,7 +14446,7 @@ def _art_cmt_cands_other(f) -> "list[str]":
         return ["", "", ""]
     _top = list(f["by_machine"].items())[:2]
     _top_txt = _cmt_join([f"{k}からは{_cmt_n(v)}台" for k, v in _top if v >= 2])
-    _man = _cmt_join([f"{r['name']}からは{_cmt_exact(r['diff'])}" for r in f["man_rows"][:2]])
+    _man = _cmt_join([f"{r['name']}からは{_cmt_unit(r['diff'])}" for r in f["man_rows"][:2]])
     _best = f["by_diff"][0]
 
     # 候補① 単品の広がり重視
@@ -14434,7 +14462,7 @@ def _art_cmt_cands_other(f) -> "list[str]":
                    f"万枚オーバー台が{_cmt_n(f['n10k'])}台出現！")
     else:
         _c2.append(f"大量出玉も飛び出しており、単品からは{_best['name']}の"
-                   f"{_cmt_exact(_best['diff'])}が最高となっていました！")
+                   f"{_cmt_unit(_best['diff'])}が最高となっていました！")
     _c2.append((f"+5,000枚オーバーの台も{_cmt_n(f['n5k'])}台確認でき、" if f["n5k"] else "")
                + "仕掛け以外からも大量出玉のチャンスが十分にあった1日となっていました。")
 
@@ -14446,7 +14474,7 @@ def _art_cmt_cands_other(f) -> "list[str]":
                    f"出現していましたよ！")
     else:
         _c3.append(f"大量出玉も飛び出しており、{_best['name']}からは"
-                   f"{_cmt_exact(_best['diff'])}の優秀台が出現していましたよ！")
+                   f"{_cmt_unit(_best['diff'])}の優秀台が出現していましたよ！")
     return ["\n".join(_c1), "\n".join(_c2), "\n".join(_c3)]
 
 
@@ -14628,10 +14656,10 @@ def _art_ck_osusume_cands(f_osu, osu_high=None) -> "list[str | None]":
     _c2 = None
     if _hi_names and _back:
         _c2 = (f"オススメ機種は{'と'.join(_hi_names)}がニブイチ系！"
-               f"{_back['name']}の単品からも{_cmt_exact(_back['diff'])}の爆発台が出現！")
+               f"{_back['name']}の単品からも{_cmt_unit(_back['diff'])}の爆発台が出現！")
     if not _rows:
         return [None, _c2]
-    return ['、'.join(str(r["name"]) + "から" + _cmt_exact(r["diff"]) for r in _rows)
+    return ['、'.join(str(r["name"]) + "から" + _cmt_unit(r["diff"]) for r in _rows)
             + "と大量出玉を確認！", _c2]
 
 
@@ -14643,7 +14671,7 @@ def _art_ck_other_cands(f_oth, f_sum) -> "list[str | None]":
             _best.setdefault(_r["name"], _r)
     _c1 = None
     if _best:
-        _c1 = ('、'.join(str(r["name"]) + "から" + _cmt_exact(r["diff"]) for r in _best.values())
+        _c1 = ('、'.join(str(r["name"]) + "から" + _cmt_unit(r["diff"]) for r in _best.values())
                + "と単品からも大量出玉獲得台が出現！")
     _c2 = None
     if f_sum:
@@ -14707,7 +14735,7 @@ def _art_ck_sue_cands(rows) -> "list[str | None]":
     _c1 = [f"{r['label']}は平均差枚{_cmt_exact(r['avg'])}で"
            f"{_cmt_n(r['total'])}台中{_cmt_n(r['plus'])}台がプラス！" for r in (rows or [])]
     _c2 = [f"{r['label']}は平均差枚{_cmt_exact(r['avg'])}で{_cmt_n(r['plus'])}台がプラス！"
-           f"{r['best']['ban']}番台の{r['best']['name']}は{_cmt_exact(r['best']['diff'])}！"
+           f"{r['best']['ban']}番台の{r['best']['name']}は{_cmt_unit(r['best']['diff'])}！"
            for r in (rows or []) if r.get("best") and r["best"].get("name")]
     return ["\n".join(_c1) or None, "\n".join(_c2) or None]
 
@@ -14793,7 +14821,7 @@ def _art_cmt_facts_view(sec: str, f) -> dict:
                 "多台数(10台以上)": [f"{m['name']}({m['total']}台)" for m in f["many"]],
                 "少台数(4台以下)": [f"{m['name']}({m['total']}台)" for m in f["few"]],
                 "全台系内の万枚台数": f["n10k"], "全台系内の+5,000枚台数": f["n5k"],
-                "最高差枚TOP3": [f"{m['name']} {m['max']:+,}" for m in f["by_max"][:3]],
+                "最高差枚TOP3": [f"{m['name']} {_cap_disp(m['max']):+,}" for m in f["by_max"][:3]],
                 "平均差枚TOP3": [f"{m['name']} {m['avg']:+,}" for m in f["by_avg"][:3]],
                 "全台プラス": [m["name"] for m in f["all_plus"]],
                 "不発台あり": [f"{m['name']}({m['plus']}/{m['total']}台)" for m in f["has_minus"]]}
@@ -14804,7 +14832,7 @@ def _art_cmt_facts_view(sec: str, f) -> dict:
                 "多台数(10台以上)": [f"{m['name']}({m['total']}台)" for m in f["many"]],
                 "少台数(4台以下)": [f"{m['name']}({m['total']}台)" for m in f["few"]],
                 "高配分内の万枚台数": f["n10k"], "高配分内の+5,000枚台数": f["n5k"],
-                "最高差枚TOP3": [f"{m['name']} {m['max']:+,}" for m in f["by_max"][:3]],
+                "最高差枚TOP3": [f"{m['name']} {_cap_disp(m['max']):+,}" for m in f["by_max"][:3]],
                 "※平均差枚・勝率": "使用しない（公開14記事で0/14）"}
     if sec == "C":
         return {"並び箇所数": f["n_boxes"], "列仕掛け箇所数": f["n_retsu"],
@@ -14818,7 +14846,7 @@ def _art_cmt_facts_view(sec: str, f) -> dict:
         return {"⑤掲載ブロック数": f["n_blocks"],
                 "ブロック": [f"{b['title']}({b['filter']}) "
                             f"{b['n_units']}台/{b['n_machines']}機種 "
-                            f"代表 {b['top']['name']} {b['top']['diff']:+,}"
+                            f"代表 {b['top']['name']} {_cap_disp(b['top']['diff']):+,}"
                             for b in f["blocks"]],
                 "⑤掲載台数": f["n_units"],
                 "掲載機種数": f["n_machines"],
@@ -14827,7 +14855,7 @@ def _art_cmt_facts_view(sec: str, f) -> dict:
                 "⑤内の+5,000枚台数": f["n5k"],
                 "⑤内の+3,000枚台数": f["n3k"],
                 "機種別最高差枚TOP3":
-                    [f"{r['name']} {r['ban']}番台 {r['diff']:+,}"
+                    [f"{r['name']} {r['ban']}番台 {_cap_disp(r['diff']):+,}"
                      for r in f["by_machine_max"][:3]],
                 "※平均差枚・勝率": "使用しない"}
     if sec == "E":
@@ -14835,7 +14863,7 @@ def _art_cmt_facts_view(sec: str, f) -> dict:
                 "機種別掲載台数": f["by_machine"],
                 "★その他優秀台内の万枚台数": f["n10k"],
                 "その他優秀台内の+5,000枚台数": f["n5k"],
-                "最高差枚TOP3": [f"{r['name']} {r['ban']}番台 {r['diff']:+,}"
+                "最高差枚TOP3": [f"{r['name']} {r['ban']}番台 {_cap_disp(r['diff']):+,}"
                                 for r in f["by_diff"][:3]],
                 "※平均差枚・総差枚": "使用しない（公開12記事で0/12）"}
     if sec == "F":
@@ -17606,7 +17634,7 @@ def draw_ban_list_image(title: str, blocks: list[dict], pool: "list | None" = No
 
     def _cells(r: dict) -> "tuple[str, str, str, str]":
         _g = fmt_games(round_games(r["games"])) if r["games"] is not None else ""
-        return r["name"], str(r["ban"]), _g, fmt_diff(r["diff"])
+        return r["name"], str(r["ban"]), _g, fmt_diff(_cap_disp(r["diff"]))
 
     _all = [_cells(_c[2]) for _col in cols for _c in _col if _c[0] == "row"]
     _hdrs = [blocks[_c[1]]["title"] for _col in cols for _c in _col if _c[0] == "hdr"]
@@ -18058,7 +18086,7 @@ def _render_unit_ex_panel(store: str, excel_stem: str, kind: str, machine: "str 
             st.caption("該当する台がありません")
         for _b, _mc, _d, _rkey, _excluded in _view:
             _extra = _base is not None and _b not in _base
-            _txt = f"{_b}　{_mc}　{fmt_diff(_d)}"
+            _txt = f"{_b}　{_mc}　{fmt_diff(_cap_disp(_d))}"
             if _excluded:
                 _txt += "（未掲載）" if _extra else "（除外）"
             elif _extra:
@@ -36488,7 +36516,7 @@ def _mogu_slump_card(unit_id: str, display_name: str, points: list,
     _dw = 0   # 差枚の領域（文字幅＋縁取り＋すき間）。台番＋機種名はこの左だけに描く
     if points and show_diff:
         _raw = diff if diff is not None else points[-1]["y"]
-        _v = _pipeline_calc_d(_raw)
+        _v = _cap_disp(_pipeline_calc_d(_raw))
         _dt = _fmt_diff(_v).replace("枚", "")
         _df = _rote_mogu_font(_MOGU_SL_DIFF_FS)
         _bb = _df.getbbox(_dt)
@@ -37041,7 +37069,7 @@ def draw_slump_graph(
             _diff_sz = max(1, round(_diff_sz * _ART_SL_DIFF_FONT_RATIO))
         font_diff  = load_font(_diff_sz)
         _raw = diff if diff is not None else points[-1]["y"]
-        diff_text  = _fmt_diff(_pipeline_calc_d(_raw))
+        diff_text  = _fmt_diff(_cap_disp(_pipeline_calc_d(_raw)))
         bb = font_diff.getbbox(diff_text)
         if _sl_art:
             # 記事用の白カードだけ **グラフ囲みの右下へ右寄せ**する。

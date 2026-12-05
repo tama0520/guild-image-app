@@ -48,6 +48,9 @@ NARABI_RAW_PROB = False
 # 差枚補正なしの対象（本体 _raw_diff_on）で、従来なら補正していた並び・列のピンクバー勝ち台数だけを
 # 補正後の判定値で数えるか（表示の差枚・総差枚・平均は元値のまま）。既定 False＝従来どおり。
 WIN_JUDGE_CALC_D = False
+# 3対象（本体 _raw_diff_on）で、表の各台の差枚の表示だけに掛ける上限（本体が 19000 を書き込む）。
+# 総差枚・平均・判定には使わない。既定 None＝上限なし（従来どおり）。
+DISP_CAP = None
 # __COL_CALC_D_INJECT__
 
 # 結果ポスト系の新デザイン（2026-09-10）。
@@ -164,7 +167,8 @@ df["ゲーム数_rounded"] = df["ゲーム数_raw"].apply(round_games)
 df["合算確率"] = df.apply(
     lambda r: fmt_prob(r["BIG"], r["REG"], r["ゲーム数_rounded"]), axis=1)
 df["ゲーム数"] = df["ゲーム数_rounded"].apply(fmt_games)
-df["差枚数_disp"] = diff_raw.apply(fmt_diff)
+df["差枚数_disp"] = diff_raw.apply(
+    lambda v: fmt_diff(DISP_CAP if (DISP_CAP is not None and pd.notna(v) and v > DISP_CAP) else v))
 
 # --- 優秀台判定 ---
 THRESHOLDS = {

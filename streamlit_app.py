@@ -1899,8 +1899,9 @@ _PIPELINE_KEEP_VALS: set[int] = {
 #   ・モグ玄・新大久保     × 結果ポスト用（auto）
 #   ・新宿歌舞伎町         × 記事用（auto_article）
 # ローテ・他ページ・他店舗（新宿歌舞伎町の結果ポスト用／かぶぱ・スロバース・YG など）は従来どおり補正する。
-# 抽出・判定・並べ替えは従来の補正後の値のまま（台ごとの判定は元の差枚でも同じ結果になるため
-# そのまま元の差枚で行い、平均差枚を使う並べ替え・しきい値だけ _jk（従来の補正後平均）を使う）。
+# 表示用＝常に Pision の元の差枚（データの刻み・上限に関係なく、補正値を表示へ出さない）。
+# 判定用＝従来の補正後の値：抽出・掲載可否・並べ替え・しきい値・台数（プラス台数・+N枚以上の台数）は
+# 台ごとは _jd() / _jdv()、平均差枚は _jk（従来の補正後平均）で行う。対象外では恒等＝従来と同一。
 _RAW_DIFF_PAGE_STORES: "frozenset[tuple[str, str]]" = frozenset({
     ("auto_slump2", "モグ玄・新宿歌舞伎町"),
     ("auto", "モグ玄・新大久保"),
@@ -1918,69 +1919,11 @@ def _raw_diff_target() -> "tuple[str, str] | None":
     return (_pg, _s) if (_pg, _s) in _RAW_DIFF_PAGE_STORES else None
 
 
-# 元の差枚でも従来（補正後）と同じ抽出・判定・並び順になるデータか（Excel ごとの判定結果のキャッシュ）。
-# 条件＝全台の差枚が100枚刻み かつ +19,000枚以下。
-#   ・100枚刻みなら補正は「そのまま」か「+50」だけで、100の倍数のしきい値（>0・≥1,000 など）と
-#     台ごとの並び順が補正の有無で変わらない（-30,000〜+30,000 を総当たりで確認）
-#   ・+19,100枚以上は補正で19,000に丸まり同順位の扱いが変わるため対象外
-# 満たさないデータは、そのデータだけ従来どおり補正した差枚で生成する（表示と判定を混ぜない）。
-_RAW_DIFF_SAFE_CACHE: "dict[tuple, bool]" = {}
-
-
-def _raw_diff_safe_series(s) -> bool:
-    try:
-        _v = pd.to_numeric(pd.Series(s), errors="coerce").dropna().astype(int)
-    except Exception:
-        return False
-    return bool(len(_v)) and bool(((_v % 100) == 0).all()) and bool((_v <= 19000).all())
-
-
-def _raw_diff_set_source(uploaded) -> None:
-    """対象ページで使う Excel（アップロード／自動取得）を判定し、session_state["_raw_diff_safe"] に記録する。
-    対象外のページ・店舗では何もしない。条件を満たさなければ注意を出す。"""
-    _t = _raw_diff_target()
-    if _t is None:
-        return
-    if uploaded is None:
-        st.session_state["_raw_diff_safe"] = None
-        return
-    try:
-        _key = (str(getattr(uploaded, "name", "")), len(uploaded.getvalue()))
-    except Exception:
-        _key = None
-    _ok = _RAW_DIFF_SAFE_CACHE.get(_key) if _key is not None else None
-    if _ok is None:
-        try:
-            uploaded.seek(0)
-            _d, _ = normalize_df(_read_uploaded_df(uploaded))
-            _ok = ("差枚" in _d.columns) and _raw_diff_safe_series(_d["差枚"])
-        except Exception:
-            _ok = False
-        finally:
-            try:
-                uploaded.seek(0)
-            except Exception:
-                pass
-        if _key is not None:
-            _RAW_DIFF_SAFE_CACHE[_key] = _ok
-    st.session_state["_raw_diff_safe"] = (_t[0], _t[1], _key, bool(_ok))
-    if not _ok:
-        st.warning("このデータには100枚刻みでない差枚、または+19,000枚を超える差枚があるため、"
-                   "抽出結果を従来と同じに保つよう、今回は従来どおり補正した差枚で生成します。")
-
-
 def _raw_diff_on() -> bool:
-    """いまの page × 店舗が差枚補正なし（Pision の元の差枚）で生成する対象か。
-    対象の page × 店舗で、かつ使用中の Excel が _raw_diff_set_source() の条件を満たすときだけ True。
-    Streamlit 外では False。"""
-    _t = _raw_diff_target()
-    if _t is None:
-        return False
-    try:
-        _g = st.session_state.get("_raw_diff_safe")
-    except Exception:
-        return False
-    return bool(_g) and _g[0] == _t[0] and _g[1] == _t[1] and bool(_g[3])
+    """いまの page × 店舗が、表示に Pision の元の差枚を使う対象（_RAW_DIFF_PAGE_STORES）か。
+    データの刻み・上限に関係なく、対象なら常に True。Streamlit 外では False。
+    判定・並べ替え・台数は _jd() / _jdv() / _jk（従来どおり補正した値）で行う。"""
+    return _raw_diff_target() is not None
 
 
 def _jk_mean(s) -> "int | None":
@@ -2017,6 +1960,28 @@ def _jk_or(s, default):
     """差枚 Series から判定用の平均差枚。対象外は default（従来の値）。"""
     _m = _jk_mean(s)
     return default if _m is None else _m
+
+
+def _jd(s):
+    """判定・並べ替え専用の台ごとの差枚（Series）。_raw_diff_on() の対象では元の差枚へ従来の補正
+    （_pipeline_calc_d_base）をかけた値、それ以外は s をそのまま返す（＝従来と同一）。
+    **表示には使わない。**"""
+    if not _raw_diff_on():
+        return s
+    _s = s if isinstance(s, pd.Series) else pd.Series(s)
+    return pd.to_numeric(_s, errors="coerce").apply(_pipeline_calc_d_base)
+
+
+def _jdv(v):
+    """判定・並べ替え専用の台ごとの差枚（1台分）。対象外は v をそのまま返す。**表示には使わない。**"""
+    if not _raw_diff_on():
+        return v
+    return _pipeline_calc_d_base(v)
+
+
+def _jd_sort_key(col):
+    """DataFrame.sort_values(key=) 用。差枚列だけ判定用の値（_jd）で並べ、他の列はそのまま。"""
+    return _jd(col) if getattr(col, "name", None) == "差枚" else col
 
 
 def _pipeline_calc_d(d_val) -> int:
@@ -6766,7 +6731,7 @@ def _stat_from_diff(diff_raw_s: pd.Series) -> dict:
     return {
         "total_diff":  int(diff_raw_s.sum()),
         "avg_diff":    int(round(diff_raw_s.mean())),
-        "win_count":   int((diff_raw_s > 0).sum()),
+        "win_count":   int((_jd(diff_raw_s) > 0).sum()),   # 台数は判定値で数える（差枚の値は元値）
         "total_count": len(diff_raw_s),
     }
 
@@ -7828,7 +7793,7 @@ def run_step1_main(
             continue
         if machine in prob_jobs_map:
             prob_thr, _ = prob_jobs_map[machine]
-            _dr_check = diff_raw.loc[grp.index]
+            _dr_check = _jd(diff_raw.loc[grp.index])   # 判定用
             _all_g = bool((grp["ゲーム数_rounded"] > 2000).all())
             if "合算確率_num" in grp.columns:
                 _all_q = bool(((grp["合算確率_num"] <= prob_thr) & (_dr_check > 0)).all())
@@ -7850,13 +7815,14 @@ def run_step1_main(
         # 各台が「+1000枚以上」または「G数>=2000かつプラスかつ合算確率達成」なら全台系
         # ジャグラーは合算確率条件も必須
         _jug_prob_thr = juggler_prob_map.get(machine) if machine in juggler_series else None
+        _dr_all_j = _jd(dr_all)   # 判定用
         if _g_all is not None:
             if _jug_prob_thr is not None and "合算確率_num" in _grp_orig.columns:
-                all_plus = bool(((dr_all >= 1000) | ((dr_all >= 0) & (_g_all >= 2000) & (_grp_orig["合算確率_num"] <= _jug_prob_thr))).all())
+                all_plus = bool(((_dr_all_j >= 1000) | ((_dr_all_j >= 0) & (_g_all >= 2000) & (_grp_orig["合算確率_num"] <= _jug_prob_thr))).all())
             else:
-                all_plus = bool(((dr_all >= 1000) | ((dr_all >= 0) & (_g_all >= 2000))).all())
+                all_plus = bool(((_dr_all_j >= 1000) | ((_dr_all_j >= 0) & (_g_all >= 2000))).all())
         else:
-            all_plus = bool((dr_all >= 0).all())
+            all_plus = bool((_dr_all_j >= 0).all())
         if not all_plus or len(dr_m) <= 1:
             continue  # 条件未達・1台以下 はStep3で処理
         if _meta_only_s1:
@@ -7866,7 +7832,7 @@ def run_step1_main(
                 meta_only_out.append({
                     "name":         machine,
                     "kind":         "zen",
-                    "count":        int((dr_m > 0).sum()),
+                    "count":        int((_jd(dr_m) > 0).sum()),
                     "total":        total_raw,
                     "all_avg_diff": int(round(dr_all.mean())), **_jk_of(dr_all),
                 })
@@ -7897,9 +7863,9 @@ def run_step1_main(
         zen_dai_list.append({
             "name":         machine,
             "img_name":     title,   # 画像タイトルに使った機種名表記（結果テキストと共通化）
-            "count":        int((dr_m > 0).sum()),
+            "count":        int((_jd(dr_m) > 0).sum()),
             "total":        total_raw,
-            "diffs":        sorted([int(d) for d in dr_m.tolist() if int(d) >= 1000], reverse=True),
+            "diffs":        sorted([int(d) for d in dr_m.tolist() if _jdv(int(d)) >= 1000], reverse=True),
             "all_avg_diff": int(round(dr_m.mean())), **_jk_of(dr_m),
             "bans":         [int(b) for b in grp["台番"].tolist()],
         })
@@ -7963,18 +7929,21 @@ def run_step2_juggler(
         # 高配分判定・画像生成は並び含む全台ベース（Step3と同じ方針）
         total_all  = len(all_for_m_orig)
         total_orig = total_all
-        count_orig = int((diff_raw.loc[all_for_m_orig.index] > 0).sum())
+        count_orig = int((_jd(diff_raw.loc[all_for_m_orig.index]) > 0).sum())   # 台数は判定値で数える
+        _count_orig_j = count_orig
         mdf = all_for_m_orig[all_for_m_orig["ゲーム数_rounded"] >= juggler_g_min]
         if mdf.empty:
             continue
         dr_m = diff_raw.loc[mdf.index]
         # 全台プラスチェックはG数フィルター前の全台で行う（G数未達マイナス台が隠れるバグ防止）
         _dr_all_orig = diff_raw.loc[all_for_m_orig.index]
-        _all_plus = bool(((_dr_all_orig >= 1000) | ((_dr_all_orig >= 0) & (all_for_m_orig["ゲーム数_rounded"] >= juggler_g_min) & (all_for_m_orig["合算確率_num"] <= prob_threshold))).all())
+        _dr_all_orig_j = _jd(_dr_all_orig)   # 判定用
+        _all_plus = bool(((_dr_all_orig_j >= 1000) | ((_dr_all_orig_j >= 0) & (all_for_m_orig["ゲーム数_rounded"] >= juggler_g_min) & (all_for_m_orig["合算確率_num"] <= prob_threshold))).all())
         if _all_plus:
             log(f"  {machine} 全台プラス→スキップ")
             continue
-        mask     = ((mdf["合算確率_num"] <= prob_threshold) & (dr_m >= 0)) | (dr_m >= diff_bonus)
+        _dr_m_j  = _jd(dr_m)   # 判定用
+        mask     = ((mdf["合算確率_num"] <= prob_threshold) & (_dr_m_j >= 0)) | (_dr_m_j >= diff_bonus)
         filtered = mdf[mask].copy().reset_index(drop=True)
         dr_f     = dr_m[mask].reset_index(drop=True)
         if filtered.empty:
@@ -7982,7 +7951,8 @@ def run_step2_juggler(
         # pool・excellent_list 用は並び台・末尾台除外
         mdf_ex      = all_for_m[all_for_m["ゲーム数_rounded"] >= juggler_g_min]
         dr_m_ex     = diff_raw.loc[mdf_ex.index]
-        mask_ex     = ((mdf_ex["合算確率_num"] <= prob_threshold) & (dr_m_ex >= 0)) | (dr_m_ex >= diff_bonus)
+        _dr_m_ex_j  = _jd(dr_m_ex)   # 判定用
+        mask_ex     = ((mdf_ex["合算確率_num"] <= prob_threshold) & (_dr_m_ex_j >= 0)) | (_dr_m_ex_j >= diff_bonus)
         filtered_ex = mdf_ex[mask_ex].copy().reset_index(drop=True)
         dr_f_ex     = dr_m_ex[mask_ex].reset_index(drop=True)
         # +1000枚以上の台を excellent_list 用に収集（並び除外・個別・オススメ機種は除外）
@@ -7991,7 +7961,7 @@ def run_step2_juggler(
         if machine not in recommended_machines and machine not in sonota_exclude:
             for _i in range(len(filtered_ex)):
                 _d = int(dr_f_ex.iloc[_i])
-                if _d >= 1000:
+                if _jdv(_d) >= 1000:
                     jug_excellent_list.append({
                         "name": machine, "diff": _d,
                         "ban": int(filtered_ex.iloc[_i]["台番"]),
@@ -7999,7 +7969,7 @@ def run_step2_juggler(
         _small_rule = cfg.get("small_machine_rule")
         _meets_small_jug = False
         if _small_rule and total_all <= _small_rule["max_total"]:
-            _dr_all = diff_raw.loc[all_for_m_orig.index]
+            _dr_all = _jd(diff_raw.loc[all_for_m_orig.index])   # 判定用
             _plus_all = int((_dr_all > 0).sum())
             _cnt_1k_all = int((_dr_all >= 1000).sum())
             if _plus_all >= math.ceil(total_all / 2) and _cnt_1k_all >= _small_rule["min_1k"]:
@@ -8071,7 +8041,7 @@ def run_step2_juggler(
                 "img_name":   _img_title_name(machine),   # 画像タイトルと共通の機種名表記
                 "count":      count_orig,
                 "total":      total_orig,
-                "diffs":      sorted([int(d) for d in _img_dr_j.tolist() if int(d) >= 1000], reverse=True),
+                "diffs":      sorted([int(d) for d in _img_dr_j.tolist() if _jdv(int(d)) >= 1000], reverse=True),
                 "all_avg_diff": int(round(diff_raw.loc[all_for_m_orig.index].mean())), **_jk_of(diff_raw.loc[all_for_m_orig.index]),
                 "has_image":  True,
                 "bans":       [int(b) for b in _img_j["台番"].tolist()],
@@ -8087,12 +8057,12 @@ def run_step2_juggler(
                 pool_diffs.append(dr_f_ex)
                 log(f"  {machine} →統合({len(filtered_ex)}/{len(all_for_m)}台)")
                 # 統合画像に入った機種も勝率50%以上ならテキストのみ high_ratio_list に追加
-                if count_orig >= math.ceil(total_orig / 2):
+                if _count_orig_j >= math.ceil(total_orig / 2):
                     high_ratio_list.append({
                         "name":         machine,
                         "count":        count_orig,
                         "total":        total_orig,
-                        "diffs":        sorted([int(d) for d in dr_f.tolist() if int(d) >= 1000], reverse=True),
+                        "diffs":        sorted([int(d) for d in dr_f.tolist() if _jdv(int(d)) >= 1000], reverse=True),
                         "all_avg_diff": int(round(_dr_all_orig.mean())), **_jk_of(_dr_all_orig),
                         "has_image":    False,
                     })
@@ -8129,7 +8099,7 @@ def run_step2_juggler(
     # sonota_exclude を使わない overflow なので Step3 で台が除外されない。
     # 設計に合わせ +1,000枚以上のみその他へ（プレビューの jug_pool +1000→sonota と同条件）。
     if no_merge_image:
-        _nm_mask = dr_combined >= 1000
+        _nm_mask = _jd(dr_combined) >= 1000
         _nm_df   = combined[_nm_mask.values].reset_index(drop=True)
         _nm_dr   = dr_combined[_nm_mask].reset_index(drop=True)
         log(f"  ジャグラー統合画像なし → +1000枚台をその他へ overflow ({len(_nm_df)}台)")
@@ -8266,11 +8236,12 @@ def run_step3_other(
         if grp.empty:
             continue
         dr_m     = diff_raw.loc[grp.index]
+        _drj     = _jd(dr_m)   # 判定用
         total    = len(grp)
         if "ゲーム数_rounded" in grp.columns:
-            all_plus = bool(((dr_m >= 1000) | ((dr_m >= 0) & (grp["ゲーム数_rounded"] >= 2000))).all())
+            all_plus = bool(((_drj >= 1000) | ((_drj >= 0) & (grp["ゲーム数_rounded"] >= 2000))).all())
         else:
-            all_plus = bool((dr_m >= 0).all())
+            all_plus = bool((_drj >= 0).all())
         # excellent_list・その他の優秀台用は並び台・末尾台・⑤オススメ掲載台・列仕掛け台を除外
         _ex_bans = narabi_bans | suebangai_bans | set(osusume_bans) | set(retsu_bans)
         if _ex_bans:
@@ -8281,7 +8252,7 @@ def run_step3_other(
 
         if all_plus:
             if machine in manual_exclude:
-                mask_1k = dr_ex >= 1000
+                mask_1k = _jd(dr_ex) >= 1000
                 if mask_1k.any():
                     if machine not in recommended_machines and machine not in sonota_exclude:
                         other_dfs.append(grp_ex[mask_1k].copy().reset_index(drop=True))
@@ -8290,7 +8261,7 @@ def run_step3_other(
                         for idx in dr_ex[mask_1k].index:
                             excellent_list.append({"name": machine, "diff": int(diff_raw.loc[idx]), "ban": int(grp_ex.loc[idx, "台番"])})
                 continue
-            elif total == 1 and int(dr_m.iloc[0]) >= 1000:
+            elif total == 1 and _jdv(int(dr_m.iloc[0])) >= 1000:
                 if not grp_ex.empty:
                     if machine not in recommended_machines and machine not in sonota_exclude:
                         other_dfs.append(grp_ex.copy().reset_index(drop=True))
@@ -8302,21 +8273,21 @@ def run_step3_other(
                     # prob_jobs機種はStep1で確率条件チェックがある → 実際に生成されたか確認
                     _p_thr, _ = prob_jobs_map[machine]
                     if "合算確率_num" in grp.columns:
-                        _step1_ok = bool(((grp["合算確率_num"] <= _p_thr) & (dr_m > 0)).all())
+                        _step1_ok = bool(((grp["合算確率_num"] <= _p_thr) & (_drj > 0)).all())
                     else:
                         _step1_ok = False
-                    _all_1k_s3 = bool((dr_m >= 1000).all())
+                    _all_1k_s3 = bool((_drj >= 1000).all())
                     if _step1_ok or _all_1k_s3:
                         continue  # Step 1 で生成済み（確率条件 or 全台+1000枚）
                     # Step 1 を確率条件未達でスキップ → 高配分フィルターへ fall-through
                 else:
                     continue  # 全台G数>2000 → Step 1 で生成済み
-            elif total > 1 and (machine not in prob_jobs_map or bool((dr_m >= 1000).all())):
+            elif total > 1 and (machine not in prob_jobs_map or bool((_drj >= 1000).all())):
                 continue  # all_plus かつ 2台以上（非prob_jobs or 全台+1000枚）→ Step 1 で生成済み
             # prob_jobs で確率条件未達またはG数条件未達 → 高配分フィルターへ fall-through
 
         if machine in manual_exclude:
-            mask_1k = dr_ex >= 1000
+            mask_1k = _jd(dr_ex) >= 1000
             if mask_1k.any():
                 if machine not in recommended_machines and machine not in sonota_exclude:
                     other_dfs.append(grp_ex[mask_1k].copy().reset_index(drop=True))
@@ -8330,34 +8301,34 @@ def run_step3_other(
         if machine in prob_jobs_map:
             prob_thr, diff_bon = prob_jobs_map[machine]
             if "合算確率_num" in grp.columns and "ゲーム数_rounded" in grp.columns:
-                mask = (grp["ゲーム数_rounded"] >= 2000) & (((grp["合算確率_num"] <= prob_thr) & (dr_m >= 0)) | (dr_m >= diff_bon))
+                mask = (grp["ゲーム数_rounded"] >= 2000) & (((grp["合算確率_num"] <= prob_thr) & (_drj >= 0)) | (_drj >= diff_bon))
             elif "ゲーム数_rounded" in grp.columns:
-                mask = (grp["ゲーム数_rounded"] >= 2000) & (dr_m >= diff_bon)
+                mask = (grp["ゲーム数_rounded"] >= 2000) & (_drj >= diff_bon)
             else:
-                mask = dr_m >= diff_bon
+                mask = _drj >= diff_bon
         elif machine in rb_thresh_machines:
             # AT機: +1000枚は無条件で含む・RBパスはG数>=2000を必須
-            _std_count = int((dr_m >= 1000).sum())
+            _std_count = int((_drj >= 1000).sum())
             _rb_col = next((c for c in ["RB", "REG"] if c in grp.columns), None)
             if _rb_col and "ゲーム数_rounded" in grp.columns:
-                mask = (dr_m >= 1000) | ((grp["ゲーム数_rounded"] >= 2000) & (grp[_rb_col] >= rb_min) & (dr_m >= 0))
+                mask = (_drj >= 1000) | ((grp["ゲーム数_rounded"] >= 2000) & (grp[_rb_col] >= rb_min) & (_drj >= 0))
             elif "ゲーム数_rounded" in grp.columns:
-                mask = dr_m >= 1000
+                mask = _drj >= 1000
             else:
-                mask = dr_m >= 1000
+                mask = _drj >= 1000
             # 画像生成閾値: 7台以上かつ通常条件が少ない場合は35%
             if total >= 7 and _std_count < max(2, math.ceil(total / 2)):
                 _use_rb_mask = True
         else:
             if "ゲーム数_rounded" in grp.columns:
-                _cnt_1k = int((dr_m >= 1000).sum())
+                _cnt_1k = int((_drj >= 1000).sum())
                 if _cnt_1k >= 2:
                     # +1000枚台が2台以上ある場合: ±0以上かつG数>=2000の台も含める
-                    mask = (dr_m >= 1000) | ((dr_m >= 0) & (grp["ゲーム数_rounded"] >= 2000))
+                    mask = (_drj >= 1000) | ((_drj >= 0) & (grp["ゲーム数_rounded"] >= 2000))
                 else:
-                    mask = (dr_m >= 1000) | ((dr_m > 0) & (grp["ゲーム数_rounded"] >= 5000))
+                    mask = (_drj >= 1000) | ((_drj > 0) & (grp["ゲーム数_rounded"] >= 5000))
             else:
-                mask = dr_m >= 1000
+                mask = _drj >= 1000
         filtered = grp[mask].copy().reset_index(drop=True)
         dr_f     = dr_m[mask].reset_index(drop=True)
         count_f  = len(filtered)
@@ -8367,7 +8338,7 @@ def run_step3_other(
             # 高配分の判定・画像・high_ratio_list は作らないまま、下の else 側と同じ
             # 除外済みデータ（grp_ex）の +1,000枚以上の台だけを「その他の優秀台」へ回す。
             # 確率条件を使わない機種は mask に dr>=1000 を含むため、ここでは常に空＝従来動作。
-            mask_ex = dr_ex >= 1000
+            mask_ex = _jd(dr_ex) >= 1000
             filt_ex = grp_ex[mask_ex].copy().reset_index(drop=True)
             dr_f_ex = dr_ex[mask_ex].reset_index(drop=True)
             if machine not in recommended_machines and machine not in sonota_exclude and not filt_ex.empty:
@@ -8383,8 +8354,8 @@ def run_step3_other(
         _small_rule = cfg.get("small_machine_rule")
         _meets_small = False
         if _small_rule and total <= _small_rule["max_total"]:
-            _plus_cnt = int((dr_m > 0).sum())
-            _cnt_1k = int((dr_m >= 1000).sum())
+            _plus_cnt = int((_drj > 0).sum())
+            _cnt_1k = int((_drj >= 1000).sum())
             if _plus_cnt >= math.ceil(total / 2) and _cnt_1k >= _small_rule["min_1k"]:
                 _meets_small = True
         _min7_machines = cfg.get("min7_machines", set())
@@ -8396,7 +8367,7 @@ def run_step3_other(
                 meta_only_out.append({
                     "name":         machine,
                     "kind":         "high",
-                    "count":        int((dr_m > 0).sum()),
+                    "count":        int((_drj > 0).sum()),
                     "total":        total,
                     "all_avg_diff": int(round(dr_m.mean())), **_jk_of(dr_m),
                 })
@@ -8417,7 +8388,7 @@ def run_step3_other(
                     log(f"  {machine}: 全台除外のため画像なし")
                     high_ratio_list.append({
                         "name":         machine,
-                        "count":        int((dr_m > 0).sum()),
+                        "count":        int((_drj > 0).sum()),
                         "total":        total,
                         "diffs":        [],
                         "all_avg_diff": int(round(dr_m.mean())), **_jk_of(dr_m),
@@ -8446,9 +8417,9 @@ def run_step3_other(
                 high_ratio_list.append({
                     "name":         machine,
                     "img_name":     _img_title_name(machine),   # 画像タイトルと共通の機種名表記
-                    "count":        int((dr_m > 0).sum()),
+                    "count":        int((_drj > 0).sum()),
                     "total":        total,
-                    "diffs":        sorted([int(d) for d in _img_dr_o.tolist() if int(d) >= 1000], reverse=True),
+                    "diffs":        sorted([int(d) for d in _img_dr_o.tolist() if _jdv(int(d)) >= 1000], reverse=True),
                     "all_avg_diff": int(round(dr_m.mean())), **_jk_of(dr_m),
                     "has_image":    True,
                     "bans":         [int(b) for b in _img_o["台番"].tolist()],
@@ -8459,8 +8430,9 @@ def run_step3_other(
         else:
             # 勝率50%以上 → テキストのみ high_ratio_list に追加（画像なし）
             # 表示差枚は+1,000枚以上のみ（稲毛指示と同様）
-            plus_count = int((dr_m > 0).sum())
-            if (total >= 2 and plus_count >= math.ceil(total / 2)
+            plus_count = int((_drj > 0).sum())   # 台数は判定値で数える
+            _plus_count_j = plus_count
+            if (total >= 2 and _plus_count_j >= math.ceil(total / 2)
                     and machine in meta_only_machines and meta_only_out is not None):
                 meta_only_out.append({
                     "name":         machine,
@@ -8469,17 +8441,17 @@ def run_step3_other(
                     "total":        total,
                     "all_avg_diff": int(round(dr_m.mean())), **_jk_of(dr_m),
                 })
-            if total >= 2 and plus_count >= math.ceil(total / 2) and machine not in recommended_machines:
+            if total >= 2 and _plus_count_j >= math.ceil(total / 2) and machine not in recommended_machines:
                 high_ratio_list.append({
                     "name":         machine,
                     "count":        plus_count,
                     "total":        total,
-                    "diffs":        sorted([int(d) for d in dr_m.tolist() if int(d) >= 1000], reverse=True),
+                    "diffs":        sorted([int(d) for d in dr_m.tolist() if _jdv(int(d)) >= 1000], reverse=True),
                     "all_avg_diff": int(round(dr_m.mean())), **_jk_of(dr_m),
                     "has_image":    False,
                 })
             # excellent pool: 並び台除外版を使用
-            mask_ex = dr_ex >= 1000
+            mask_ex = _jd(dr_ex) >= 1000
             filt_ex = grp_ex[mask_ex].copy().reset_index(drop=True)
             dr_f_ex = dr_ex[mask_ex].reset_index(drop=True)
             if machine not in recommended_machines and machine not in sonota_exclude and not filt_ex.empty:
@@ -8723,8 +8695,8 @@ def _mogu_kabu_f4_rows(store: str, df, diff=None) -> "list[dict]":
         except (TypeError, ValueError):
             _d = 0
         _rows[_b] = {"ban": _b, "name": str(_r.get("機種名", "")), "diff": _d}
-    return sorted((_rows[_b] for _b in _bans if _b in _rows and _rows[_b]["diff"] > 0),
-                  key=lambda _r: -_r["diff"])
+    return sorted((_rows[_b] for _b in _bans if _b in _rows and _jdv(_rows[_b]["diff"]) > 0),
+                  key=lambda _r: -_jdv(_r["diff"]))
 
 
 def _mogu_kabu_report_text(date, zen_dai_list: list, high_ratio_list: list, nami_list: list,
@@ -9036,12 +9008,12 @@ def _sue_plus1000_list(sub_df, diff_series, allowed_bans=None) -> list[dict]:
         if sub_df.empty:
             return []
     _d = diff_series.loc[sub_df.index]
-    _mask = _d >= 1000
+    _mask = _jd(_d) >= 1000
     _sf = sub_df[_mask]
     _df2 = _d[_mask]
     if _sf.empty:
         return []
-    _order = _df2.sort_values(ascending=False).index
+    _order = _jd(_df2).sort_values(ascending=False).index   # 並び順は判定用の値（従来どおり）
     return [{"ban": int(_sf.loc[i, "台番"]), "name": str(_sf.loc[i, "機種名"]), "diff": int(_df2.loc[i])}
             for i in _order]
 
@@ -9085,7 +9057,7 @@ def _variety_excellent_items(img_df, diff_series=None, min_diff: int = 1000) -> 
     if img_df is None or getattr(img_df, "empty", True):
         return []
     _d = img_df["差枚"] if diff_series is None else diff_series.loc[img_df.index]
-    _mask = _d >= min_diff
+    _mask = _jd(_d) >= min_diff
     _sub  = img_df[_mask.values] if hasattr(_mask, "values") else img_df[_mask]
     if _sub.empty:
         return []
@@ -9093,8 +9065,8 @@ def _variety_excellent_items(img_df, diff_series=None, min_diff: int = 1000) -> 
                "name": str(_sub.loc[_i, "機種名"]),
                "diff": int(_d.loc[_i])}
               for _i in _sub.index]
-    # 差枚降順・同差枚は台番昇順（並びを安定させる）
-    _items.sort(key=lambda x: (-x["diff"], x["ban"]))
+    # 差枚降順・同差枚は台番昇順（並びを安定させる）。並び順は判定用の値
+    _items.sort(key=lambda x: (-_jdv(x["diff"]), x["ban"]))
     return _items
 
 
@@ -9209,7 +9181,7 @@ def _juggler_total_stat(df, jug_series) -> "tuple[int, int, int] | None":
     if jug.empty:
         return None
     return (int(jug["差枚"].sum()), int(round(jug["差枚"].mean())),
-            int((jug["差枚"] >= 1000).sum()))
+            int((_jd(jug["差枚"]) >= 1000).sum()))
 
 
 def _jug_signed(n: int) -> str:
@@ -9329,7 +9301,7 @@ def generate_report_text(
         date_str = ""
 
     def _diff_emoji(diffs: list[int]) -> str:
-        return "🌋" if diffs and max(diffs) >= 4000 else "💎"
+        return "🌋" if diffs and max(_jdv(d) for d in diffs) >= 4000 else "💎"
 
     # 稲毛以外の全店舗: 高配分の(1/2台)機種を降格し、+2,000枚以上の台をその他の優秀台へ回す
     # （全台系濃厚の(1/2台)機種は降格しない・稲毛は高配分の(1/2台)機種も残す）
@@ -9503,7 +9475,7 @@ def generate_report_text(
                 for _i in _sub.index:
                     _d = int(_dr.loc[_i])
                     _ban = int(_sub.loc[_i, "台番"])
-                    if _d >= 2000 and (_nm, _ban) not in _seen:
+                    if _jdv(_d) >= 2000 and (_nm, _ban) not in _seen:
                         _ex_src.append({"name": _nm, "ban": _ban, "diff": _d})
                         _seen.add((_nm, _ban))
         # 救済機種（extra_names）の台は +2,000枚以上だけ（その他の自動抽出の閾値が低い日でも 2,000 未満は載せない）
@@ -9515,12 +9487,12 @@ def generate_report_text(
                     continue
                 _ex_src.append({"name": _x["name"], "ban": int(_x["ban"]), "diff": int(_x["diff"])})
                 _seen_b.add(int(_x["ban"]))
-        filtered = [x for x in _ex_src if x["diff"] >= excellent_min_diff and x["name"] not in high_ratio_names and x["name"] not in _poster_ex
-                    and (x["name"] not in _ex_only or x["diff"] >= 2000)
+        filtered = [x for x in _ex_src if _jdv(x["diff"]) >= excellent_min_diff and x["name"] not in high_ratio_names and x["name"] not in _poster_ex
+                    and (x["name"] not in _ex_only or _jdv(x["diff"]) >= 2000)
                     and (keep_sue or x.get("ban") is None or int(x["ban"]) not in _sue_plus_bans)]
         if not filtered:
             return "（なし）"
-        sorted_items = sorted(filtered, key=lambda x: x["diff"], reverse=True)
+        sorted_items = sorted(filtered, key=lambda x: _jdv(x["diff"]), reverse=True)
         lines = [
             f"{_item_emoji}【{item['ban']}番台】{item['name']}→{_fmt_diff(item['diff'])}"
             if item.get("ban") is not None
@@ -9564,14 +9536,14 @@ def generate_report_text(
             if sub.empty:
                 return []
             dr_sub = diff_raw.loc[sub.index]
-            mask = dr_sub >= 1000
+            mask = _jd(dr_sub) >= 1000
             sub_f = sub[mask]
             dr_f = dr_sub[mask]
             if sub_f.empty:
                 return []
             rows = [(int(sub_f.loc[i, "台番"]), int(dr_f.loc[i])) for i in sub_f.index]
-            # 差枚降順 → 同差枚は台番昇順（tie-break）
-            return sorted(rows, key=lambda t: (-t[1], t[0]))
+            # 差枚降順 → 同差枚は台番昇順（tie-break）。並び順は判定用の値
+            return sorted(rows, key=lambda t: (-_jdv(t[1]), t[0]))
 
         def _checked_pins(table_num: int) -> list[str]:
             """同日の⑤表入力でチェック/選択が入った項目のみ返す。日付/start_date不明・未設定時は全件返す。
@@ -9781,10 +9753,10 @@ def generate_report_text(
             sign = "+" if n >= 0 else "-"
             return f"{sign}{abs(n):,}枚"
 
-        c10k = sum(1 for d in diffs if d >= 10000)
-        c5k  = sum(1 for d in diffs if d >= 5000)
-        c3k  = sum(1 for d in diffs if d >= 3000)
-        c1k  = sum(1 for d in diffs if d >= 1000)
+        c10k = sum(1 for d in diffs if _jdv(d) >= 10000)
+        c5k  = sum(1 for d in diffs if _jdv(d) >= 5000)
+        c3k  = sum(1 for d in diffs if _jdv(d) >= 3000)
+        c1k  = sum(1 for d in diffs if _jdv(d) >= 1000)
         date_label = f"{date.month}/{date.day}" if date else ""
         lines = [
             f"📈{date_label}の結果📈",
@@ -9915,10 +9887,10 @@ def generate_report_text(
                               f"平均差枚：{_jug_signed(_zs['avg_diff'])}", ""]
                              if (_zs['avg_diff'] >= _SLV_TOTAL_MIN_AVG and _zs['total_diff'] > 0) else [])
                 _L += ["", "📝全体データ📝"] + _tot_rows + [
-                       f"👑万枚オーバー…{sum(1 for d in _ds if d >= 10000)}台",
-                       f"👑+5,000枚オーバー{sum(1 for d in _ds if d >= 5000)}台",
-                       f"👑+3,000枚オーバー{sum(1 for d in _ds if d >= 3000)}台",
-                       f"👑+1,000枚オーバー{sum(1 for d in _ds if d >= 1000)}台"]
+                       f"👑万枚オーバー…{sum(1 for d in _ds if _jdv(d) >= 10000)}台",
+                       f"👑+5,000枚オーバー{sum(1 for d in _ds if _jdv(d) >= 5000)}台",
+                       f"👑+3,000枚オーバー{sum(1 for d in _ds if _jdv(d) >= 3000)}台",
+                       f"👑+1,000枚オーバー{sum(1 for d in _ds if _jdv(d) >= 1000)}台"]
         _js = juggler_summary_section()
         if _js:
             _L += ["", _js]
@@ -10589,6 +10561,17 @@ def _patch_and_run_narabi(
         code = re.sub(r'^COL_CALC_D\s*=\s*(True|False)', 'COL_CALC_D = True',
                       code, flags=re.MULTILINE)
         code = code.replace("# __COL_CALC_D_INJECT__", _calc_src, 1)
+    elif (col_ranges or narabi_calc_d) and _raw_diff_on():
+        # 差枚補正なしの対象：表示（表・総差枚・平均）は元値のまま、ピンクバーの勝ち台数だけ
+        # 従来と同じ補正後の判定値で数える（補正式は表示には使わない）。
+        import inspect as _insp
+        _calc_src = ("import pandas as pd\n"
+                     f"_PIPELINE_KEEP_VALS = {sorted(_PIPELINE_KEEP_VALS)!r}\n"
+                     + _insp.getsource(_pipeline_calc_d_base).replace(
+                         "def _pipeline_calc_d_base(", "def _pipeline_calc_d(", 1))
+        code = re.sub(r'^WIN_JUDGE_CALC_D\s*=\s*(True|False)', 'WIN_JUDGE_CALC_D = True',
+                      code, flags=re.MULTILINE)
+        code = code.replace("# __COL_CALC_D_INJECT__", _calc_src, 1)
 
     ranges_str = repr(ranges)
     m_ranges = re.search(r'^RANGES\s*=\s*', code, re.MULTILINE)
@@ -11130,7 +11113,7 @@ def _manual_sonota_auto_extract(df, diff, thr, exc_mac, exc_ban,
     exc_series: 機種名で丸ごと除外する集合（📝モードで cfg["juggler_series"] を渡し、
     ジャグラーシリーズを「その他の優秀台」へ入れないために使う）。既定 空＝従来動作。"""
     _mask = ((~df["機種名"].isin(exc_mac)) &
-             (diff.values >= thr) &
+             (_jd(diff).values >= thr) &
              (~df["台番"].apply(lambda b: int(b) in exc_ban)))
     if len(exc_series):
         _mask = _mask & (~df["機種名"].isin(set(exc_series)))
@@ -11254,7 +11237,7 @@ def _manual_juggler_auto_extract(df, diff, mode: str, cfg: dict,
         if mode == "優秀台":
             _sel = _kojin_yushu_filter(str(_m), _grp, _dr, cfg)
         else:
-            _sel = _grp[_dr.values >= _SONOTA_AUTO_THR[mode]]
+            _sel = _grp[_jd(_dr).values >= _SONOTA_AUTO_THR[mode]]
         if not _sel.empty:
             _parts.append(_sel)
     if not _parts:
@@ -11333,7 +11316,7 @@ def _manual_jug_route(jg_df, jug_off: bool = False):
     if len(jg_df) <= _MANUAL_JUG_OVERFLOW_MAX:
         return jg_df.iloc[0:0], jg_df.copy()
     if jug_off:
-        return jg_df, jg_df[jg_df["差枚"] >= 1000].copy()
+        return jg_df, jg_df[_jd(jg_df["差枚"]) >= 1000].copy()
     return jg_df, jg_df.iloc[0:0]
 
 
@@ -13801,12 +13784,12 @@ def _cmt_machine_stat(df, diff_raw, name: str) -> "dict | None":
     _ds = [int(v) for v in pd.to_numeric(diff_raw.loc[_g.index], errors="coerce").dropna()]
     if not _ds:
         return None
-    return {"name": name, "total": len(_ds), "plus": sum(1 for x in _ds if x > 0),
+    return {"name": name, "total": len(_ds), "plus": sum(1 for x in _ds if _jdv(x) > 0),
             "avg": int(round(sum(_ds) / len(_ds))), **_jk_of(_ds), "max": max(_ds),
-            "n10k": sum(1 for x in _ds if x >= _ART_CMT_MAN),
-            "n5k": sum(1 for x in _ds if x >= 5000),
-            "n3k": sum(1 for x in _ds if x >= 3000),
-            "all_plus": all(x > 0 for x in _ds)}
+            "n10k": sum(1 for x in _ds if _jdv(x) >= _ART_CMT_MAN),
+            "n5k": sum(1 for x in _ds if _jdv(x) >= 5000),
+            "n3k": sum(1 for x in _ds if _jdv(x) >= 3000),
+            "all_plus": all(_jdv(x) > 0 for x in _ds)}
 
 
 # 🔄その他を更新後、記事コメントの並び／列を「最終プレビューでONの画像」に追従させる店舗。
@@ -13913,7 +13896,7 @@ def _art_cmt_facts_zendai(df, diff_raw, zen_names, kojin_zen) -> dict:
         "machines": [m["name"] for m in _ms],
         "many": [m for m in _ms if m["total"] >= _ART_CMT_MANY],
         "few": [m for m in _ms if m["total"] <= _ART_CMT_FEW],
-        "by_max": sorted(_ms, key=lambda m: -m["max"]),
+        "by_max": sorted(_ms, key=lambda m: -_jdv(m["max"])),
         "by_avg": sorted(_ms, key=lambda m: -_jk_val(m, m["avg"])),
         "all_plus": [m for m in _ms if m["all_plus"]],
         "has_minus": [m for m in _ms if not m["all_plus"]],
@@ -13950,7 +13933,7 @@ def _art_cmt_facts_high(df, diff_raw, high_names, zen_names, osu_names) -> dict:
         "non_osu": [m for m in _ms if not m["is_osu"]],
         "many": [m for m in _ms if m["total"] >= _ART_CMT_MANY],
         "few": [m for m in _ms if m["total"] <= _ART_CMT_FEW],
-        "by_max": sorted(_ms, key=lambda m: -m["max"]),
+        "by_max": sorted(_ms, key=lambda m: -_jdv(m["max"])),
         "n10k": sum(m["n10k"] for m in _ms),          # ★高配分内の万枚台数
         "n5k": sum(m["n5k"] for m in _ms),
         "man_machines": [m for m in _ms if m["n10k"]],
@@ -14052,7 +14035,7 @@ def _art_cmt_facts_osusume(osu_rows) -> dict:
     _blocks: "list[dict]" = []
     _all: "list[dict]" = []
     for _b in (osu_rows or []):
-        _rows = sorted(_b.get("rows") or [], key=lambda r: (-r["diff"], r["ban"]))
+        _rows = sorted(_b.get("rows") or [], key=lambda r: (-_jdv(r["diff"]), r["ban"]))
         if not _rows:
             continue
         _bm: "dict[str, int]" = {}
@@ -14067,7 +14050,7 @@ def _art_cmt_facts_osusume(osu_rows) -> dict:
         return {"n_blocks": 0, "titles": [], "blocks": [], "n_units": 0,
                 "n_machines": 0, "by_diff": [], "by_machine": {},
                 "by_machine_max": [], "max": 0, "n10k": 0, "n5k": 0, "n3k": 0}
-    _by_diff = sorted(_all, key=lambda r: (-r["diff"], r["ban"]))
+    _by_diff = sorted(_all, key=lambda r: (-_jdv(r["diff"]), r["ban"]))
     _bm_all: "dict[str, int]" = {}
     for _r in _all:
         _bm_all[_r["name"]] = _bm_all.get(_r["name"], 0) + 1
@@ -14082,11 +14065,11 @@ def _art_cmt_facts_osusume(osu_rows) -> dict:
             "by_diff": _by_diff,
             "by_machine": dict(sorted(_bm_all.items(), key=lambda kv: -kv[1])),
             "by_machine_max": sorted(_best.values(),
-                                     key=lambda r: (-r["diff"], r["ban"])),
+                                     key=lambda r: (-_jdv(r["diff"]), r["ban"])),
             "max": _by_diff[0]["diff"],
-            "n10k": sum(1 for r in _all if r["diff"] >= 10000),
-            "n5k": sum(1 for r in _all if r["diff"] >= _ART_CMT_D_BIG),
-            "n3k": sum(1 for r in _all if r["diff"] >= _ART_CMT_D_REP)}
+            "n10k": sum(1 for r in _all if _jdv(r["diff"]) >= 10000),
+            "n5k": sum(1 for r in _all if _jdv(r["diff"]) >= _ART_CMT_D_BIG),
+            "n3k": sum(1 for r in _all if _jdv(r["diff"]) >= _ART_CMT_D_REP)}
 
 
 def _art_cmt_facts_other(df, diff_raw, sonota) -> dict:
@@ -14111,10 +14094,10 @@ def _art_cmt_facts_other(df, diff_raw, sonota) -> dict:
         "n_units": len(_rows),
         "n_machines": len(_by_m),
         "by_machine": dict(sorted(_by_m.items(), key=lambda kv: (-kv[1], kv[0]))),
-        "by_diff": sorted(_rows, key=lambda r: -r["diff"]),
-        "n10k": sum(1 for r in _rows if r["diff"] >= _ART_CMT_MAN),   # ★その他内のみ
-        "n5k": sum(1 for r in _rows if r["diff"] >= 5000),
-        "man_rows": [r for r in _rows if r["diff"] >= _ART_CMT_MAN],
+        "by_diff": sorted(_rows, key=lambda r: -_jdv(r["diff"])),
+        "n10k": sum(1 for r in _rows if _jdv(r["diff"]) >= _ART_CMT_MAN),   # ★その他内のみ
+        "n5k": sum(1 for r in _rows if _jdv(r["diff"]) >= 5000),
+        "man_rows": [r for r in _rows if _jdv(r["diff"]) >= _ART_CMT_MAN],
         "rows": _rows,
     }
 
@@ -14134,10 +14117,10 @@ def _art_cmt_facts_summary(diff_raw, f_zen, f_high, f_nami) -> "dict | None":
         "total_diff": _st["total_diff"], "avg_diff": _st["avg_diff"],
         **({"_jk": _st["_jk"]} if "_jk" in _st else {}),
         "total_count": _st["total_count"],
-        "c1k": sum(1 for x in _dl if x >= 1000),
-        "c3k": sum(1 for x in _dl if x >= 3000),
-        "c5k": sum(1 for x in _dl if x >= 5000),
-        "c10k": sum(1 for x in _dl if x >= _ART_CMT_MAN),   # ★ホール全体の万枚台数
+        "c1k": sum(1 for x in _dl if _jdv(x) >= 1000),
+        "c3k": sum(1 for x in _dl if _jdv(x) >= 3000),
+        "c5k": sum(1 for x in _dl if _jdv(x) >= 5000),
+        "c10k": sum(1 for x in _dl if _jdv(x) >= _ART_CMT_MAN),   # ★ホール全体の万枚台数
         "n_zen": (f_zen or {}).get("n_machines", 0),
         "n_high": (f_high or {}).get("n_machines", 0),
         "n_nami": (f_nami or {}).get("n_boxes", 0),
@@ -14340,7 +14323,7 @@ def _art_cmt_cands_narabi(f) -> "list[str]":
                    f"オススメ機種由来となっていました。")
         _tail = f"{_cmt_join(f['osu_machines'])}と幅広いオススメ機種に並びが用意されていた模様。"
         _ta = f.get("top_avg") or {}
-        if (_ta.get("avg", 0) >= _ART_CMT_NAMI_AVG_MIN
+        if (_jk_val(_ta, _ta.get("avg", 0)) >= _ART_CMT_NAMI_AVG_MIN
                 and _ta.get("machine") and _ta["machine"] not in f["osu_machines"]):
             _tail += (f"オススメ機種以外では{_ta['machine']}の{_ta['count']}台並びが"
                       f"平均{_cmt_avg_over(_ta['avg'])}と圧倒的な結果を残していました。")
@@ -14371,7 +14354,7 @@ def _art_cmt_cands_osusume(f) -> "list[str]":
     _n, _nb = f["n_units"], f["n_blocks"]
     _lim = 1 if _n == 1 else (2 if _n == 2 else 3)
     _picks = f["by_machine_max"][:_lim]          # 異なる機種の代表台を優先
-    _man = [r for r in f["by_diff"] if r["diff"] >= 10000]
+    _man = [r for r in f["by_diff"] if _jdv(r["diff"]) >= 10000]
     _top = f["by_diff"][0]
 
     # ── 候補① 突出差枚重視 ───────────────────────────────────────────
@@ -14637,11 +14620,11 @@ def _art_ck_osusume_cands(f_osu, osu_high=None) -> "list[str | None]":
               全台系はニブイチ系として扱わない。
     """
     _all = [r for r in ((f_osu or {}).get("by_machine_max") or [])]
-    _rows = [r for r in _all if int(r["diff"]) > 0][:_ART_CMT_CK_OSU_MAX]
+    _rows = [r for r in _all if _jdv(int(r["diff"])) > 0][:_ART_CMT_CK_OSU_MAX]
     _hi = sorted([h for h in (osu_high or []) if h.get("name")], key=lambda h: -_jk_val(h, int(h.get("avg") or 0)))
     _hi_names = list(dict.fromkeys(str(h["name"]) for h in _hi))
     _back = next((r for r in _all if str(r["name"]) not in set(_hi_names)
-                  and int(r["diff"]) > 0), None)
+                  and _jdv(int(r["diff"])) > 0), None)
     _c2 = None
     if _hi_names and _back:
         _c2 = (f"オススメ機種は{'と'.join(_hi_names)}がニブイチ系！"
@@ -14655,8 +14638,8 @@ def _art_ck_osusume_cands(f_osu, osu_high=None) -> "list[str | None]":
 def _art_ck_other_cands(f_oth, f_sum) -> "list[str | None]":
     """その他の単品優秀台の候補①②。②の数値は結果テキストと同じ全台集計（累積の台数）。"""
     _best: "dict[str, dict]" = {}
-    for _r in sorted((f_oth or {}).get("rows") or [], key=lambda r: -int(r["diff"])):
-        if int(_r["diff"]) >= _ART_CMT_CK_OTHER_MIN and _r.get("name"):
+    for _r in sorted((f_oth or {}).get("rows") or [], key=lambda r: -_jdv(int(r["diff"]))):
+        if _jdv(int(_r["diff"])) >= _ART_CMT_CK_OTHER_MIN and _r.get("name"):
             _best.setdefault(_r["name"], _r)
     _c1 = None
     if _best:
@@ -14711,10 +14694,10 @@ def _art_ck_sue_rows(sue_src, df) -> "list[dict]":
             continue
         _best = None
         for _b in _pub:
-            if _b in _by and (_best is None or _by[_b][1] > _best["diff"]):
+            if _b in _by and (_best is None or _jdv(_by[_b][1]) > _jdv(_best["diff"])):
                 _best = {"ban": _b, "name": _by[_b][0], "diff": _by[_b][1]}
         _out.append({"label": _art_ck_sue_label(_s.get("tail"), bool(_s.get("is_juggler"))),
-                     "total": len(_st), "plus": sum(1 for x in _st if x > 0),
+                     "total": len(_st), "plus": sum(1 for x in _st if _jdv(x) > 0),
                      "avg": int(round(sum(_st) / len(_st))), "best": _best})
     return _out
 
@@ -14778,7 +14761,7 @@ def _art_cmt_recommend(sec: str, f) -> int:
         #   ⑤内に突出出玉が複数ある日は差枚重視。それ以外はバランス型。
         _reps = [b["top"]["diff"] for b in (f.get("blocks") or [])]
         if (f.get("n_blocks", 0) >= 3
-                and sum(1 for d in _reps if d >= _ART_CMT_D_REP) >= 3):
+                and sum(1 for d in _reps if _jdv(d) >= _ART_CMT_D_REP) >= 3):
             return 2
         if f.get("n10k") or f.get("n5k", 0) >= 2:
             return 1
@@ -16268,7 +16251,7 @@ def generate_recommended_block_image(
         if grp.empty:
             continue
         dr_m = diff_raw.loc[grp.index]
-        good = grp[dr_m >= min_diff].copy().reset_index(drop=True)
+        good = grp[_jd(dr_m) >= min_diff].copy().reset_index(drop=True)
         if good.empty:
             continue
         dfs.append(good)
@@ -16306,7 +16289,7 @@ def _rec_block_bans(
         if grp.empty:
             continue
         dr_m = diff_raw.loc[grp.index]
-        bans.extend([int(b) for b in grp[dr_m >= min_diff]["台番"].dropna()])
+        bans.extend([int(b) for b in grp[_jd(dr_m) >= min_diff]["台番"].dropna()])
     return sorted(bans)
 
 
@@ -16370,6 +16353,7 @@ def _kojin_yushu_filter(km: str, grp_all: pd.DataFrame, dr_all: pd.Series, cfg: 
                         force_1k: bool = False) -> pd.DataFrame:
     """個別優秀台のマスク: Step3高配分と同じ条件でフィルター（index は元のまま）。
     force_1k=True のとき差枚+1,000枚以上のみに絞る（秋葉原スランプ付き専用）。"""
+    dr_all = _jd(dr_all)   # 判定専用（戻り値は grp_all の行だけ＝表示値は変えない）
     if force_1k:
         return grp_all[dr_all.values >= 1000].copy()
     prob_jobs_map      = cfg["prob_jobs_map"]
@@ -17495,11 +17479,11 @@ def _ban_list_blocks_from(df, zen_bans, high_bans, nami_groups, sue_map: dict,
         _add("rec", _t, [[_r] for _r in _rows_of(_bans)])
     if single_bans:
         _add("single", None, [[_r] for _r in sorted(_rows_of(single_bans),
-                                                    key=lambda _r: (-_r["diff"], _r["ban"]))])
+                                                    key=lambda _r: (-_jdv(_r["diff"]), _r["ban"]))])
     _used = {_r["ban"] for _b in blocks for _a in _b["atoms"] for _r in _a}
     pool = sorted((_r for _b, _r in _rows.items()
-                   if _b not in _used and _r["diff"] >= _BAN_LIST_SINGLE_MIN),
-                  key=lambda _r: (-_r["diff"], _r["ban"]))
+                   if _b not in _used and _jdv(_r["diff"]) >= _BAN_LIST_SINGLE_MIN),
+                  key=lambda _r: (-_jdv(_r["diff"]), _r["ban"]))
     return blocks, pool
 
 
@@ -18252,7 +18236,7 @@ def _art_osusume_block_images(blocks: list[dict], df, diff_raw, store: str,
             if _grp.empty:
                 continue
             _dr = diff_raw.loc[_grp.index]
-            _sel_m = _grp[(_dr >= _thr).values].copy()   # 差枚閾値のみ（新小岩と同一）
+            _sel_m = _grp[(_jd(_dr) >= _thr).values].copy()   # 差枚閾値のみ（新小岩と同一）
             if _sel_m.empty:
                 continue                   # 該当0台 → この機種は載せない
             _parts.append(_sel_m.reset_index(drop=True))
@@ -18554,7 +18538,7 @@ def _compute_sue_stats_for(store: str, tails, is_juggler: bool, df_run,
         _stats.append({
             "tail": _t,
             "total": len(_f2),
-            "win_count": int((_f2["差枚"] > 0).sum()),
+            "win_count": int((_jd(_f2["差枚"]) > 0).sum()),
             "avg_diff": int(round(_f2["差枚"].mean())) if len(_f2) > 0 else 0,
             "plus1000": _sue_plus1000_list(_f2, _f2["差枚"], allowed_bans=allowed_bans),
         })
@@ -18641,7 +18625,7 @@ def _build_sue_images(uploaded, store: str, tails, mode: str, is_juggler: bool =
                 if _jp_of or _jy_of:
                     _jof_total = len(_filt); _jof_td = int(_filt["差枚"].sum()); _jof_ad = int(round(_filt["差枚"].mean())); _jof_wc = int((_filt["差枚"] > 0).sum())
                     if _jp_of:
-                        _filt = _filt[_filt["差枚"] > 0].copy()
+                        _filt = _filt[_jd(_filt["差枚"]) > 0].copy()
                         _title = f"ジャグラーの{_lbl_base}番台のプラス台"
                     else:
                         # 優秀台: 確率フィルター + 差枚 > 0
@@ -18650,9 +18634,9 @@ def _build_sue_images(uploaded, store: str, tails, mode: str, is_juggler: bool =
                                 lambda m: _jug_thresh_of.get(m, (float("inf"), float("inf")))[0])
                             _ds = _filt["機種名"].map(
                                 lambda m: _jug_thresh_of.get(m, (float("inf"), float("inf")))[1])
-                            _filt = _filt[((_filt["合算確率_num"] <= _ps) & (_filt["差枚"] >= 0)) |
-                                          (_filt["差枚"] >= _ds)].copy().reset_index(drop=True)
-                        _filt = _filt[_filt["差枚"] > 0].copy()
+                            _filt = _filt[((_filt["合算確率_num"] <= _ps) & (_jd(_filt["差枚"]) >= 0)) |
+                                          (_jd(_filt["差枚"]) >= _ds)].copy().reset_index(drop=True)
+                        _filt = _filt[_jd(_filt["差枚"]) > 0].copy()
                         _title = f"ジャグラーの{_lbl_base}番台の優秀台"
                     if _filt.empty:
                         continue
@@ -18663,7 +18647,7 @@ def _build_sue_images(uploaded, store: str, tails, mode: str, is_juggler: bool =
                     _title = f"ジャグラーの{_lbl_base}番台"
                     _stat_of = {"total_diff": int(_filt["差枚"].sum()),
                                 "avg_diff": int(round(_filt["差枚"].mean())),
-                                "win_count": int((_filt["差枚"] > 0).sum()),
+                                "win_count": int((_jd(_filt["差枚"]) > 0).sum()),
                                 "total_count": len(_filt)}
                     _bar_of = _stat_of
             else:
@@ -18674,14 +18658,14 @@ def _build_sue_images(uploaded, store: str, tails, mode: str, is_juggler: bool =
                 if _p_of or _y_of or _1k_of:
                     _of_total = len(_filt); _of_td = int(_filt["差枚"].sum()); _of_ad = int(round(_filt["差枚"].mean())); _of_wc = int((_filt["差枚"] > 0).sum())
                     if _p_of:
-                        _filt = _filt[_filt["差枚"] > 0].copy()
+                        _filt = _filt[_jd(_filt["差枚"]) > 0].copy()
                         _title = f"{_lbl_base}のプラス台"
                     elif _1k_of:
-                        _filt = _filt[_filt["差枚"] >= 1000].copy()
+                        _filt = _filt[_jd(_filt["差枚"]) >= 1000].copy()
                         _title = f"{_lbl_base}の優秀台"
                     else:
                         _og_col = next((c for c in ["ゲーム数_rounded", "ゲーム数"] if c in _filt.columns), None)
-                        _ofm = (_filt["差枚"] >= 1000) | ((_filt[_og_col] >= 1800) & (_filt["差枚"] > 0)) if _og_col else (_filt["差枚"] >= 1000)
+                        _ofm = (_jd(_filt["差枚"]) >= 1000) | ((_filt[_og_col] >= 1800) & (_jd(_filt["差枚"]) > 0)) if _og_col else (_jd(_filt["差枚"]) >= 1000)
                         _filt = _filt[_ofm].copy()
                         _title = f"{_lbl_base}の優秀台"
                     if _filt.empty:
@@ -18692,7 +18676,7 @@ def _build_sue_images(uploaded, store: str, tails, mode: str, is_juggler: bool =
                     _title = _lbl_base
                     _stat_of = {"total_diff": int(_filt["差枚"].sum()),
                                 "avg_diff": int(round(_filt["差枚"].mean())),
-                                "win_count": int((_filt["差枚"] > 0).sum()),
+                                "win_count": int((_jd(_filt["差枚"]) > 0).sum()),
                                 "total_count": len(_filt)}
                     _bar_of = _stat_of
             _fn_of = f"{_make_safe_fn(_title)}.jpg"
@@ -19211,7 +19195,6 @@ def show_auto_page(with_slump: bool = False) -> None:
     if uploaded is None and _tb_uploaded is not None:
         uploaded = _tb_uploaded
         st.caption(f"📈 自動取得データを使用中: `{uploaded.name}`（手動でアップロードすると優先されます）")
-    _raw_diff_set_source(uploaded)   # 差枚補正なしの対象ページだけ（それ以外は何もしない）
 
     # 同じExcelが再アップロードされたら前回の入力値を復元（rerunなし・同レンダリング内で反映）
     if uploaded is not None:
@@ -19882,17 +19865,17 @@ def show_auto_page(with_slump: bool = False) -> None:
                                             _sue_avg_diff   = int(round(_filtered["差枚"].mean()))
                                             _sue_win_count  = int((_filtered["差枚"] > 0).sum())
                                             if _is_plus_s:
-                                                _filtered = _filtered[_filtered["差枚"] > 0].copy()
+                                                _filtered = _filtered[_jd(_filtered["差枚"]) > 0].copy()
                                                 _img_title = f"{_base_label}のプラス台"
                                             elif _is_1k_s:
-                                                _filtered = _filtered[_filtered["差枚"] >= 1000].copy()
+                                                _filtered = _filtered[_jd(_filtered["差枚"]) >= 1000].copy()
                                                 _img_title = f"{_base_label}の優秀台"
                                             else:
                                                 _sg_col = next((c for c in ["ゲーム数_rounded", "ゲーム数"] if c in _filtered.columns), None)
                                                 if _sg_col:
-                                                    _smask = (_filtered["差枚"] >= 1000) | ((_filtered[_sg_col] >= 1800) & (_filtered["差枚"] > 0))
+                                                    _smask = (_jd(_filtered["差枚"]) >= 1000) | ((_filtered[_sg_col] >= 1800) & (_jd(_filtered["差枚"]) > 0))
                                                 else:
-                                                    _smask = _filtered["差枚"] >= 1000
+                                                    _smask = _jd(_filtered["差枚"]) >= 1000
                                                 _filtered = _filtered[_smask].copy()
                                                 _img_title = f"{_base_label}の優秀台"
                                             if _filtered.empty:
@@ -19913,7 +19896,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                                             _stat = {
                                                 "total_diff":  int(_filtered["差枚"].sum()),
                                                 "avg_diff":    int(round(_filtered["差枚"].mean())),
-                                                "win_count":   int((_filtered["差枚"] > 0).sum()),
+                                                "win_count":   int((_jd(_filtered["差枚"]) > 0).sum()),
                                                 "total_count": len(_filtered),
                                             }
                                         # 🎯掲載台を選ぶ（④末尾）: 候補抽出・集計（_stat）を
@@ -20078,7 +20061,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                                             _jsue_avg_diff   = int(round(_jfilt["差枚"].mean()))
                                             _jsue_win_count  = int((_jfilt["差枚"] > 0).sum())
                                             if _is_jplus:
-                                                _jfilt = _jfilt[_jfilt["差枚"] > 0].copy()
+                                                _jfilt = _jfilt[_jd(_jfilt["差枚"]) > 0].copy()
                                                 _jimg_title = f"ジャグラーの末尾{_jcircle}番台のプラス台"
                                             else:
                                                 # 優秀台: 確率フィルター + 差枚 > 0
@@ -20087,9 +20070,9 @@ def show_auto_page(with_slump: bool = False) -> None:
                                                         lambda m: _jug_thresh.get(m, (float("inf"), float("inf")))[0])
                                                     _d_ser = _jfilt["機種名"].map(
                                                         lambda m: _jug_thresh.get(m, (float("inf"), float("inf")))[1])
-                                                    _jmask = ((_jfilt["合算確率_num"] <= _p_ser) & (_jfilt["差枚"] >= 0)) | (_jfilt["差枚"] >= _d_ser)
+                                                    _jmask = ((_jfilt["合算確率_num"] <= _p_ser) & (_jd(_jfilt["差枚"]) >= 0)) | (_jd(_jfilt["差枚"]) >= _d_ser)
                                                     _jfilt = _jfilt[_jmask].copy().reset_index(drop=True)
-                                                _jfilt = _jfilt[_jfilt["差枚"] > 0].copy()
+                                                _jfilt = _jfilt[_jd(_jfilt["差枚"]) > 0].copy()
                                                 _jimg_title = f"ジャグラーの末尾{_jcircle}番台の優秀台"
                                             if _jfilt.empty:
                                                 st.error(f"❌ {_jbase_label}番台のジャグラー条件を満たす台がありません。")
@@ -20110,7 +20093,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                                             _jstat = {
                                                 "total_diff":  int(_jfilt["差枚"].sum()),
                                                 "avg_diff":    int(round(_jfilt["差枚"].mean())),
-                                                "win_count":   int((_jfilt["差枚"] > 0).sum()),
+                                                "win_count":   int((_jd(_jfilt["差枚"]) > 0).sum()),
                                                 "total_count": len(_jfilt),
                                             }
                                         # 🎯掲載台を選ぶ（④ジャグラー末尾）: 候補抽出・集計を
@@ -20622,7 +20605,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                                     _s3_k_pv = [
                                         _b for _b in _pv_1_bans
                                         if not (_pv_s3_df_g[_pv_s3_df_g["台番"] == _b]).empty
-                                        and int(_pv_s3_dr_g.loc[_pv_s3_df_g[_pv_s3_df_g["台番"] == _b].index[0]]) >= _thr_pv
+                                        and _jdv(int(_pv_s3_dr_g.loc[_pv_s3_df_g[_pv_s3_df_g["台番"] == _b].index[0]])) >= _thr_pv
                                     ]
                                     if _s3_k_pv:
                                         _s3_k_df_pv  = _pv_s3_df_g[_pv_s3_df_g["台番"].isin(_s3_k_pv)].copy().reset_index(drop=True)
@@ -20764,7 +20747,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                                     _nstat = {
                                         "total_diff":  int(_nds.sum()),
                                         "avg_diff":    int(round(_nds.mean())),
-                                        "win_count":   int((_nds > 0).sum()),
+                                        "win_count":   int((_jd(_nds) > 0).sum()),
                                         "total_count": _nn,
                                     }
                                     _prev_img_list.append((f"{_file_tit}.jpg", _build_machine_img(_ngrp, _ntit, _nstat)))
@@ -20778,7 +20761,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                                     _cstat = {
                                         "total_diff":  int(_cds.sum()),
                                         "avg_diff":    int(round(_cds.mean())),
-                                        "win_count":   int((_cds > 0).sum()),
+                                        "win_count":   int((_jd(_cds) > 0).sum()),
                                         "total_count": len(_cgrp),
                                     }
                                     _col_ban_map[_cfn] = _cbans
@@ -20829,12 +20812,12 @@ def show_auto_page(with_slump: bool = False) -> None:
                                     if not _var_df.empty:
                                         _var_dr = _pv_diff.loc[_var_df.index]
                                         if variety_mode == "プラス台":
-                                            _vmask = _var_dr > 0
+                                            _vmask = _jd(_var_dr) > 0
                                             _var_df = _var_df[_vmask.values].copy()
                                             _var_dr = _var_dr[_vmask]
                                             _var_title = "バラエティの優秀台" if store == "高田馬場" else "バラエティのプラス台"
                                         elif variety_mode == "+1,000枚以上の優秀台":
-                                            _vmask = _var_dr >= 1000
+                                            _vmask = _jd(_var_dr) >= 1000
                                             _var_df = _var_df[_vmask.values].copy()
                                             _var_dr = _var_dr[_vmask]
                                             _var_title = "バラエティの優秀台"
@@ -20845,7 +20828,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                                             _var_df = _var_df.iloc[_var_sort].reset_index(drop=True)
                                             _var_dr = _var_dr.iloc[_var_sort].reset_index(drop=True)
                                             # 集計（ピンクバー）は除外前の候補台基準のまま
-                                            _var_stat = {"total_diff": int(_var_dr.sum()), "avg_diff": int(round(_var_dr.mean())), "win_count": int((_var_dr > 0).sum()), "total_count": len(_var_df)} if variety_mode == "全台" else None
+                                            _var_stat = {"total_diff": int(_var_dr.sum()), "avg_diff": int(round(_var_dr.mean())), "win_count": int((_jd(_var_dr) > 0).sum()), "total_count": len(_var_df)} if variety_mode == "全台" else None
                                             _var_fn = f"{_make_safe_fn(_var_title)}.jpg"
                                             # 🎯掲載台を選ぶ（⑤バラエティ）: 抽出・モード判定・集計の
                                             # あとに間引く。variety_bans（重複除外用）は変更しない。
@@ -20969,7 +20952,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                                             if _rgrp.empty:
                                                 continue
                                             _rdr = _pv_diff.loc[_rgrp.index]
-                                            _rmask = _rdr >= _thr
+                                            _rmask = _jd(_rdr) >= _thr
                                             _rec_bans.extend([int(b) for b in _rgrp[_rmask]["台番"].dropna()])
                                         if _rec_bans:
                                             _rec_ban_map[_rec_fn] = sorted(_rec_bans)
@@ -21005,7 +20988,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                                 _jp_rows_pv = _pv_df_jp[_pv_df_jp["台番"].apply(lambda b: int(b) in _jp_bns_pv)]
                                 if not _jp_rows_pv.empty:
                                     _jp_dr_pv = _pv_diff_jp.loc[_jp_rows_pv.index]
-                                    _jp_1k_pv = [int(b) for b in _jp_rows_pv[_jp_dr_pv.values >= 1000]["台番"].dropna()]
+                                    _jp_1k_pv = [int(b) for b in _jp_rows_pv[_jd(_jp_dr_pv).values >= 1000]["台番"].dropna()]
                                     if _jp_1k_pv:
                                         _son_bans_pv = sorted(set(_son_bans_pv) | set(_jp_1k_pv))
                         if _son_bans_pv:
@@ -21019,7 +21002,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                                         _s3_k_pv = [
                                             _b for _b in _son_bans_pv
                                             if not (_pv_s3_df2[_pv_s3_df2["台番"] == _b]).empty
-                                            and int(_pv_s3_dr2.loc[_pv_s3_df2[_pv_s3_df2["台番"] == _b].index[0]]) >= _thr_bm
+                                            and _jdv(int(_pv_s3_dr2.loc[_pv_s3_df2[_pv_s3_df2["台番"] == _b].index[0]])) >= _thr_bm
                                         ]
                                         if _s3_k_pv:
                                             _pv_ban_map[_fn_bm] = _s3_k_pv
@@ -21123,14 +21106,14 @@ def show_auto_page(with_slump: bool = False) -> None:
                                     _is_yushu_bm = _sue_mode_bm in ("優秀台（ピンクバー付き）", "優秀台（ピンクバーなし）")
                                     _is_1k_bm    = _sue_mode_bm == "+1,000枚以上の優秀台"
                                     if _is_plus_bm:
-                                        _filt_bm = _filt_bm[_filt_bm["差枚"] > 0]
+                                        _filt_bm = _filt_bm[_jd(_filt_bm["差枚"]) > 0]
                                         _title_bm = f"{_base_bm}のプラス台"
                                     elif _is_1k_bm:
-                                        _filt_bm = _filt_bm[_filt_bm["差枚"] >= 1000]
+                                        _filt_bm = _filt_bm[_jd(_filt_bm["差枚"]) >= 1000]
                                         _title_bm = f"{_base_bm}の優秀台"
                                     elif _is_yushu_bm:
                                         _sg_bm = next((c for c in ["ゲーム数_rounded", "ゲーム数"] if c in _filt_bm.columns), None)
-                                        _smask_bm = (_filt_bm["差枚"] >= 1000) | ((_filt_bm[_sg_bm] >= 1800) & (_filt_bm["差枚"] > 0)) if _sg_bm else (_filt_bm["差枚"] >= 1000)
+                                        _smask_bm = (_jd(_filt_bm["差枚"]) >= 1000) | ((_filt_bm[_sg_bm] >= 1800) & (_jd(_filt_bm["差枚"]) > 0)) if _sg_bm else (_jd(_filt_bm["差枚"]) >= 1000)
                                         _filt_bm = _filt_bm[_smask_bm]
                                         _title_bm = f"{_base_bm}の優秀台"
                                     else:
@@ -21235,7 +21218,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                                             _dn_pv = (_it_pv.get("_convertedName")
                                                       or _it_pv.get("displayName")
                                                       or _ig_ban2mac_pv.get(str(_b_pv), str(_b_pv)))
-                                            _sd_pv = not (_is_zentai_pv and _ban2diff_pv.get(str(_b_pv), 0) < 0)
+                                            _sd_pv = not (_is_zentai_pv and _jdv(_ban2diff_pv.get(str(_b_pv), 0)) < 0)
                                             try:
                                                 _g_imgs_pv.append(draw_slump_graph(
                                                     _ig_tmpl_pv, str(_b_pv), _dn_pv,
@@ -21692,7 +21675,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                             _dup_tits_m = {t for t, c in _CtrM(i[1] for i in _nb_infos_m).items() if c > 1}
                             for _ngrp, _ntit, _n_blist_m in _nb_infos_m:
                                 _nds  = _ngrp["差枚"]
-                                _nstat = {"total_diff": int(_nds.sum()), "avg_diff": int(round(_nds.mean())), "win_count": int((_nds > 0).sum()), "total_count": len(_ngrp)}
+                                _nstat = {"total_diff": int(_nds.sum()), "avg_diff": int(round(_nds.mean())), "win_count": int((_jd(_nds) > 0).sum()), "total_count": len(_ngrp)}
                                 if _ntit in _dup_tits_m:
                                     _nb_s = int(_ngrp.iloc[0]["台番"]); _nb_e = int(_ngrp.iloc[-1]["台番"])
                                     _file_tit_m = f"{_ntit}（{_nb_s}～{_nb_e}）"
@@ -21709,7 +21692,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                                 _cstat = {
                                     "total_diff":  int(_cds.sum()),
                                     "avg_diff":    int(round(_cds.mean())),
-                                    "win_count":   int((_cds > 0).sum()),
+                                    "win_count":   int((_jd(_cds) > 0).sum()),
                                     "total_count": len(_cgrp),
                                 }
                                 _cfn_s = f"{_make_safe_fn(os.path.splitext(_cfn)[0])}.jpg"
@@ -21783,11 +21766,11 @@ def show_auto_page(with_slump: bool = False) -> None:
                                 if not _mvdf.empty:
                                     _mvdr = _diff_m.loc[_mvdf.index]
                                     if variety_mode == "プラス台":
-                                        _mvm = _mvdr > 0
+                                        _mvm = _jd(_mvdr) > 0
                                         _mvdf = _mvdf[_mvm.values].copy(); _mvdr = _mvdr[_mvm]
                                         _mvtit = "バラエティの優秀台" if store == "高田馬場" else "バラエティのプラス台"
                                     elif variety_mode == "+1,000枚以上の優秀台":
-                                        _mvm = _mvdr >= 1000
+                                        _mvm = _jd(_mvdr) >= 1000
                                         _mvdf = _mvdf[_mvm.values].copy(); _mvdr = _mvdr[_mvm]
                                         _mvtit = "バラエティの優秀台"
                                     else:
@@ -22346,14 +22329,14 @@ def show_auto_page(with_slump: bool = False) -> None:
                                             if not _mrows_j.empty:
                                                 _ps_chk = _mrows_j["機種名"].apply(lambda _mm: _jthresh_chk.get(_mm, (float("inf"), float("inf")))[0])
                                                 _ds_chk = _mrows_j["機種名"].apply(lambda _mm: _jthresh_chk.get(_mm, (float("inf"), float("inf")))[1])
-                                                _jcond_chk = ((_mrows_j["合算確率_num"] <= _ps_chk.values) & (_mdiff_j.values >= 0)) | (_mdiff_j.values >= _ds_chk.values)
+                                                _jcond_chk = ((_mrows_j["合算確率_num"] <= _ps_chk.values) & (_jd(_mdiff_j).values >= 0)) | (_jd(_mdiff_j).values >= _ds_chk.values)
                                                 _mgood = _mrows_j[_jcond_chk].copy().reset_index(drop=True)
                                                 _mgood_diff = _mdiff_j[_jcond_chk].reset_index(drop=True)
                                             else:
                                                 _mgood = pd.DataFrame()
                                                 _mgood_diff = pd.Series(dtype=float)
                                         else:
-                                            _mmask = _mdiff >= 1000
+                                            _mmask = _jd(_mdiff) >= 1000
                                             _mgood = _mrows[_mmask.values].copy().reset_index(drop=True)
                                             _mgood_diff = _mdiff[_mmask].reset_index(drop=True)
                                         # チェック済み並び画像に含まれる台番は除外（並びと優秀台の重複防止）
@@ -22382,7 +22365,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                                                 _jug_extra_dfs.append(_mgood)
                                             elif _m in _jug_series_set:
                                                 # 秋葉原: diff>=1000でその他へ
-                                                _jm_1k = _mgood_diff >= 1000
+                                                _jm_1k = _jd(_mgood_diff) >= 1000
                                                 if _jm_1k.any():
                                                     _upd_extra_dfs.append(_mgood[_jm_1k.values].copy().reset_index(drop=True))
                                                     _upd_extra_diffs.append(_mgood_diff[_jm_1k].reset_index(drop=True))
@@ -22397,7 +22380,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                                     _mzrows = _pv_df[_pv_df["機種名"] == _mz]
                                     if not _mzrows.empty:
                                         _mzdiff = _pv_diff.loc[_mzrows.index]
-                                        _mzmask = _mzdiff >= 1000
+                                        _mzmask = _jd(_mzdiff) >= 1000
                                         _mzgood = _mzrows[_mzmask.values].copy().reset_index(drop=True)
                                         _mzgood_diff = _mzdiff[_mzmask].reset_index(drop=True)
                                         # チェック済み並び画像に含まれる台番は除外（並びと優秀台の重複防止）
@@ -22425,7 +22408,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                                             if _mz in _jug_series_set and not (with_slump and store == "秋葉原"):
                                                 _jug_extra_dfs.append(_mzgood)
                                             elif _mz in _jug_series_set:
-                                                _mzm_1k = _mzgood_diff >= 1000
+                                                _mzm_1k = _jd(_mzgood_diff) >= 1000
                                                 if _mzm_1k.any():
                                                     _upd_extra_dfs.append(_mzgood[_mzm_1k.values].copy().reset_index(drop=True))
                                                     _upd_extra_diffs.append(_mzgood_diff[_mzm_1k].reset_index(drop=True))
@@ -22441,8 +22424,8 @@ def show_auto_page(with_slump: bool = False) -> None:
                                         _nbdiff = _pv_diff.loc[_nbrows.index]
                                         # 非ジャグラー: diff >= 1000 のみその他へ
                                         _nb_non_jug_m = ~_nbrows["機種名"].isin(_jug_series_set)
-                                        _nb_oth_part = _nbrows[(_nb_non_jug_m) & (_nbdiff >= 1000).values].copy().reset_index(drop=True)
-                                        _nb_oth_diff = _nbdiff[(_nb_non_jug_m) & (_nbdiff >= 1000).values].reset_index(drop=True)
+                                        _nb_oth_part = _nbrows[(_nb_non_jug_m) & (_jd(_nbdiff) >= 1000).values].copy().reset_index(drop=True)
+                                        _nb_oth_diff = _nbdiff[(_nb_non_jug_m) & (_jd(_nbdiff) >= 1000).values].reset_index(drop=True)
                                         if not _nb_oth_part.empty:
                                             if _sue_bans_upd:
                                                 _nb_oth_keep = ~_nb_oth_part["台番"].apply(int).isin(_sue_bans_upd)
@@ -22479,8 +22462,8 @@ def show_auto_page(with_slump: bool = False) -> None:
                                                 _ds_nb = _nb_jug_base["機種名"].apply(
                                                     lambda m: _jthresh_nb.get(m, (float("inf"), float("inf")))[1])
                                                 _jug_cond_nb = ((_nb_jug_base["合算確率_num"] <= _ps_nb.values) &
-                                                                (_nb_jug_diff_base.values >= 0)) | \
-                                                               (_nb_jug_diff_base.values >= _ds_nb.values)
+                                                                (_jd(_nb_jug_diff_base).values >= 0)) | \
+                                                               (_jd(_nb_jug_diff_base).values >= _ds_nb.values)
                                                 _nb_jug_part = _nb_jug_base[_jug_cond_nb].copy().reset_index(drop=True)
                                                 # 高配分・全台系画像がチェック済みの機種はジャグラー優秀台へ追加しない
                                                 if not _nb_jug_part.empty and _checked_img_machines:
@@ -22489,7 +22472,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                                                 if not _nb_jug_part.empty:
                                                     if with_slump and store == "秋葉原":
                                                         _nb_jp_d = _nb_jug_diff_base[_jug_cond_nb].reset_index(drop=True)
-                                                        _nb_1k = _nb_jp_d >= 1000
+                                                        _nb_1k = _jd(_nb_jp_d) >= 1000
                                                         if _nb_1k.any():
                                                             _upd_extra_dfs.append(_nb_jug_part[_nb_1k.values].copy().reset_index(drop=True))
                                                             _upd_extra_diffs.append(_nb_jp_d[_nb_1k].reset_index(drop=True))
@@ -22517,7 +22500,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                                                 _mymask = _myrows["台番"].apply(
                                                     lambda b: int(str(b).split(".")[0]) in _myj_bans)
                                             else:
-                                                _mymask = _mydiff >= 1000
+                                                _mymask = _jd(_mydiff) >= 1000
                                             _mygood = _myrows[_mymask.values].copy().reset_index(drop=True)
                                             _mygood_diff = _mydiff[_mymask.values].reset_index(drop=True)
                                             if not _mygood.empty and _sue_bans_upd:
@@ -22559,7 +22542,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                                         _ban2diff_u = {int(b): d for b, d in zip(_pv_df["台番"], _pv_diff)}
                                         _jdiff_u = _jbase_u["台番"].apply(lambda b: _ban2diff_u.get(int(b), 0)).reset_index(drop=True)
                                         # その他へは +1,000枚以上の台のみ（+2,000/+3,000分割画像は _sonota_split の再生成で振り分け）
-                                        _j1k_u = _jdiff_u >= 1000
+                                        _j1k_u = _jd(_jdiff_u) >= 1000
                                         if _j1k_u.any():
                                             _upd_extra_dfs.append(_jbase_u[_j1k_u.values].copy().reset_index(drop=True))
                                             _upd_extra_diffs.append(_jdiff_u[_j1k_u].reset_index(drop=True))
@@ -22584,7 +22567,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                                         _rc_rows_u = _pv_df[_pv_df["台番"].apply(lambda b: int(b) in _rc_set_u)]
                                         if not _rc_rows_u.empty:
                                             _rc_dr_u = _pv_diff.loc[_rc_rows_u.index]
-                                            _rc_1k_u = _rc_dr_u >= 1000
+                                            _rc_1k_u = _jd(_rc_dr_u) >= 1000
                                             if _rc_1k_u.any():
                                                 _upd_extra_dfs.append(
                                                     _rc_rows_u[_rc_1k_u.values].copy().reset_index(drop=True))
@@ -22638,7 +22621,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                                                  if str(b).split(".")[0].lstrip("-").isdigit()}
                                 _jo_rows = _pv_df[_pv_df["台番"].apply(lambda b: int(b) in _jug_off_bans)]
                                 _jo_d = _pv_diff.loc[_jo_rows.index]
-                                _jo_1k = (_jo_d >= 1000).values
+                                _jo_1k = (_jd(_jo_d) >= 1000).values
                                 if _jo_1k.any():
                                     _upd_extra_dfs.append(_jo_rows[_jo_1k].copy().reset_index(drop=True))
                                     _upd_extra_diffs.append(_jo_d[_jo_1k].reset_index(drop=True))
@@ -22694,13 +22677,13 @@ def show_auto_page(with_slump: bool = False) -> None:
                                 _jp_rows_upd = _pv_df[_pv_df["台番"].apply(lambda b: int(b) in _jp_bns_upd)]
                                 if not _jp_rows_upd.empty:
                                     _jp_dr_upd = _pv_diff.loc[_jp_rows_upd.index]
-                                    _jp_1k_upd = {int(b) for b in _jp_rows_upd[_jp_dr_upd.values >= 1000]["台番"].dropna()}
+                                    _jp_1k_upd = {int(b) for b in _jp_rows_upd[_jd(_jp_dr_upd).values >= 1000]["台番"].dropna()}
                                     _ex_bans_for_son |= _jp_1k_upd
                         # 秋葉原スランプ付き: ジャグラー機種は diff >= 1000 のみ含める
                         # _pv_ex の item["diff"] を直接参照（_pv_diff.loc 経由だとインデックスずれで誤判定するため）
                         if with_slump and store == "秋葉原":
                             _jug_low_bans = {item["ban"] for item in _pv_ex
-                                             if item.get("diff", 0) < 1000 and item.get("name", "") in _jug_series_set}
+                                             if _jdv(item.get("diff", 0)) < 1000 and item.get("name", "") in _jug_series_set}
                             if _jug_low_bans:
                                 _ex_bans_for_son -= _jug_low_bans
                         # 「その他」経由のマルハン大山だけ：🔄のたびに⑦の対象台（🎯除外前）を土台に「その他」を
@@ -22773,7 +22756,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                                 for _thr_bt, _fn_bt in _sonota_extra_thrs:
                                     _sk_bt = {b for b in _son_bans_bt
                                               if not _pv_df[_pv_df["台番"] == b].empty
-                                              and int(_pv_diff.loc[_pv_df[_pv_df["台番"] == b].index[0]]) >= _thr_bt}
+                                              and _jdv(int(_pv_diff.loc[_pv_df[_pv_df["台番"] == b].index[0]])) >= _thr_bt}
                                     if not _sk_bt:
                                         continue
                                     _sk_df_bt = _son_comb[_son_comb["台番"].apply(
@@ -23015,7 +22998,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                                             for _thr_upd, _fn_upd in _sonota_extra_thrs:
                                                 _sk_upd = [b for b in _son_bans_upd
                                                            if not _pv_df[_pv_df["台番"] == b].empty
-                                                           and int(_pv_diff.loc[_pv_df[_pv_df["台番"] == b].index[0]]) >= _thr_upd]
+                                                           and _jdv(int(_pv_diff.loc[_pv_df[_pv_df["台番"] == b].index[0]])) >= _thr_upd]
                                                 if _sk_upd:
                                                     _upd_dyn_ban_map[_fn_upd] = _sk_upd
                                     else:
@@ -23328,7 +23311,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                             _m_exec_ban_map_e[_mfn_e] = [int(b) for b in _mg_e["台番"].tolist()]
                             _bl_kind_e[_mfn_e] = "zen"
                             _m_log(f"  ✅ 全台「{_km_e}」({len(_mg_e)}台)")
-                            _m_zen.append({"name": _km_e, "count": int((_md_e > 0).sum()), "total": len(_mg_e), "diffs": sorted([int(d) for d in _md_e.tolist() if int(d) >= 1000], reverse=True), "all_avg_diff": int(round(_md_e.mean())), **_jk_of(_md_e)})
+                            _m_zen.append({"name": _km_e, "count": int((_jd(_md_e) > 0).sum()), "total": len(_mg_e), "diffs": sorted([int(d) for d in _md_e.tolist() if _jdv(int(d)) >= 1000], reverse=True), "all_avg_diff": int(round(_md_e.mean())), **_jk_of(_md_e)})
 
                         # ② 個別画像 - 優秀台
                         _me_cfg = get_store_config(store)
@@ -23384,7 +23367,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                                     _rm_stale_image(output_dir, _ky_fn_chk_e, log=_m_log)
                                     _off_bans_e = {
                                         int(str(b).split(".")[0])
-                                        for b in _mgp_e[(_mgp_e["差枚"] >= 1000).values]["台番"].dropna()
+                                        for b in _mgp_e[(_jd(_mgp_e["差枚"]) >= 1000).values]["台番"].dropna()
                                         if str(b).split(".")[0].lstrip("-").isdigit()}
                                     # ⑦(9558-9580)と同じ分岐: ジャグラーシリーズかつ
                                     # ジャグラーシリーズ優秀台.jpg がある場合はジャグラー側の扱い。
@@ -23436,7 +23419,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                             _m_log(f"  ✅ 優秀台「{_metit}」({len(_mgp_e)}台)")
                             _mga_all_e = _mga_e
                             _mda_all_e = _mda_e
-                            _m_high.append({"name": _km_e, "count": int((_mda_all_e > 0).sum()), "total": len(_mga_all_e), "diffs": sorted([int(d) for d in _mda_e.tolist() if int(d) >= 1000], reverse=True), "all_avg_diff": int(round(_mda_all_e.mean())), **_jk_of(_mda_all_e), "has_image": True, "is_yushu": True})
+                            _m_high.append({"name": _km_e, "count": int((_jd(_mda_all_e) > 0).sum()), "total": len(_mga_all_e), "diffs": sorted([int(d) for d in _mda_e.tolist() if _jdv(int(d)) >= 1000], reverse=True), "all_avg_diff": int(round(_mda_all_e.mean())), **_jk_of(_mda_all_e), "has_image": True, "is_yushu": True})
 
                         # 個別機種の優秀台ピックアップ（貼った台番のみ・ピンクバーなし）
                         for _pk_tit_e, _pk_bans_e in (_collect_kojin_pick(store) if kojin_enabled
@@ -23606,7 +23589,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                         _dup_tits_e = {t for t, c in _CtrE(i[1] for i in _nb_infos_e).items() if c > 1}
                         for _ngrp_e, _ntit_e, _n_blist_e in _nb_infos_e:
                             _nds_e = _ngrp_e["差枚"]
-                            _nstat_e = {"total_diff": int(_nds_e.sum()), "avg_diff": int(round(_nds_e.mean())), "win_count": int((_nds_e > 0).sum()), "total_count": len(_ngrp_e)}
+                            _nstat_e = {"total_diff": int(_nds_e.sum()), "avg_diff": int(round(_nds_e.mean())), "win_count": int((_jd(_nds_e) > 0).sum()), "total_count": len(_ngrp_e)}
                             if _ntit_e in _dup_tits_e:
                                 _nb_s_e = int(_ngrp_e.iloc[0]["台番"]); _nb_e_e = int(_ngrp_e.iloc[-1]["台番"])
                                 _file_tit_e = f"{_ntit_e}（{_nb_s_e}～{_nb_e_e}）"
@@ -23639,7 +23622,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                             _cstat_e = {
                                 "total_diff":  int(_cds_e.sum()),
                                 "avg_diff":    int(round(_cds_e.mean())),
-                                "win_count":   int((_cds_e > 0).sum()),
+                                "win_count":   int((_jd(_cds_e) > 0).sum()),
                                 "total_count": len(_cgrp_e),
                             }
                             _cfn_e = _unique_fn_e(f"{_make_safe_fn(os.path.splitext(_cfn_e0)[0])}.jpg")
@@ -23743,11 +23726,11 @@ def show_auto_page(with_slump: bool = False) -> None:
                             if not _mvdf_e.empty:
                                 _mvdr_e = _diff_exec_m.loc[_mvdf_e.index]
                                 if variety_mode == "プラス台":
-                                    _mvm_e = _mvdr_e > 0
+                                    _mvm_e = _jd(_mvdr_e) > 0
                                     _mvdf_e = _mvdf_e[_mvm_e.values].copy(); _mvdr_e = _mvdr_e[_mvm_e]
                                     _mvtit_e = "バラエティの優秀台" if store == "高田馬場" else "バラエティのプラス台"
                                 elif variety_mode == "+1,000枚以上の優秀台":
-                                    _mvm_e = _mvdr_e >= 1000
+                                    _mvm_e = _jd(_mvdr_e) >= 1000
                                     _mvdf_e = _mvdf_e[_mvm_e.values].copy(); _mvdr_e = _mvdr_e[_mvm_e]
                                     _mvtit_e = "バラエティの優秀台"
                                 else:
@@ -23998,7 +23981,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                                 _sf_rt = _df_exec_m[_df_exec_m["台番"].apply(lambda b: (str(int(b))[-len(_t_rt):] == _t_rt) if _t_rt.isdigit() and len(_t_rt) in (1,2) else ((s:=str(int(b))) and len(s)>=2 and s[-2]==s[-1]))]
                                 if _sf_rt.empty: continue
                                 _sfd_rt = _diff_exec_m.loc[_sf_rt.index]
-                                _m_sue_data.append({"tail": _t_rt, "total": len(_sf_rt), "win_count": int((_sfd_rt > 0).sum()), "avg_diff": int(round(_sfd_rt.mean())), "plus1000": _sue_plus1000_list(_sf_rt, _diff_exec_m, allowed_bans=_sue_allow_m)})
+                                _m_sue_data.append({"tail": _t_rt, "total": len(_sf_rt), "win_count": int((_jd(_sfd_rt) > 0).sum()), "avg_diff": int(round(_sfd_rt.mean())), "plus1000": _sue_plus1000_list(_sf_rt, _diff_exec_m, allowed_bans=_sue_allow_m)})
                         _m_jug_data: list[dict] = []
                         if st.session_state.get("jug_sue_enabled", False):
                             _jug_ser_rt = set(get_store_config(store)["juggler_series"])
@@ -24008,7 +23991,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                                 _sf_rt = _sf_rt[_sf_rt["機種名"].isin(_jug_ser_rt)]
                                 if _sf_rt.empty: continue
                                 _sfd_rt = _diff_exec_m.loc[_sf_rt.index]
-                                _m_jug_data.append({"tail": _t_rt, "total": len(_sf_rt), "win_count": int((_sfd_rt > 0).sum()), "avg_diff": int(round(_sfd_rt.mean())), "plus1000": _sue_plus1000_list(_sf_rt, _diff_exec_m, allowed_bans=_jug_allow_m)})
+                                _m_jug_data.append({"tail": _t_rt, "total": len(_sf_rt), "win_count": int((_jd(_sfd_rt) > 0).sum()), "avg_diff": int(round(_sfd_rt.mean())), "plus1000": _sue_plus1000_list(_sf_rt, _diff_exec_m, allowed_bans=_jug_allow_m)})
                         if _is_kabupa_pg:
                             # かぶぱポストの結果：②個別画像で記入した機種名（全台＋優秀台）を
                             # 順序保持・重複除去して ✅ ブロックにする。
@@ -24271,7 +24254,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                         _s3_k = [
                             _b for _b in _s3_1_bans
                             if not (_s3_df_r[_s3_df_r["台番"] == _b]).empty
-                            and int(_s3_diff_r.loc[_s3_df_r[_s3_df_r["台番"] == _b].index[0]]) >= _thr
+                            and _jdv(int(_s3_diff_r.loc[_s3_df_r[_s3_df_r["台番"] == _b].index[0]])) >= _thr
                         ]
                         if _s3_k:
                             _s3_k_df = _s3_df_r[_s3_df_r["台番"].isin(_s3_k)].copy().reset_index(drop=True)
@@ -24338,7 +24321,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                                 _ig_k = [
                                     _b for _b in _sonota_bans_ig
                                     if not (_ig_s3_df2[_ig_s3_df2["台番"] == _b]).empty
-                                    and int(_ig_s3_dr2.loc[_ig_s3_df2[_ig_s3_df2["台番"] == _b].index[0]]) >= _thr_ig
+                                    and _jdv(int(_ig_s3_dr2.loc[_ig_s3_df2[_ig_s3_df2["台番"] == _b].index[0]])) >= _thr_ig
                                 ]
                                 if _ig_k:
                                     _ig_ban_map[_fn_ig]   = _ig_k
@@ -24592,7 +24575,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                             _m_rows = _df_res[_df_res["機種名"] == _m]
                             if not _m_rows.empty:
                                 _m_diff = _diff_res.loc[_m_rows.index]
-                                _m_mask = _m_diff >= 1000
+                                _m_mask = _jd(_m_diff) >= 1000
                                 _m_good = _m_rows[_m_mask.values].copy().reset_index(drop=True)
                                 _m_good_diff = _m_diff[_m_mask].reset_index(drop=True)
                                 if not _m_good.empty and _m in _ex_jug_series_set:
@@ -24614,7 +24597,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                             _mz_rows = _df_res[_df_res["機種名"] == _mz]
                             if not _mz_rows.empty:
                                 _mz_diff = _diff_res.loc[_mz_rows.index]
-                                _mz_mask = _mz_diff >= 1000
+                                _mz_mask = _jd(_mz_diff) >= 1000
                                 _mz_good = _mz_rows[_mz_mask.values].copy().reset_index(drop=True)
                                 _mz_good_diff = _mz_diff[_mz_mask].reset_index(drop=True)
                                 if not _mz_good.empty and _mz in _ex_jug_series_set:
@@ -24639,8 +24622,8 @@ def show_auto_page(with_slump: bool = False) -> None:
                                 _nb_diff = _diff_res.loc[_nb_rows.index]
                                 # 非ジャグラー: diff >= 1000 のみその他へ
                                 _nb_non_jug_m = ~_nb_rows["機種名"].isin(_ex_jug_series_set)
-                                _nb_oth_part = _nb_rows[(_nb_non_jug_m) & (_nb_diff >= 1000).values].copy().reset_index(drop=True)
-                                _nb_oth_diff = _nb_diff[(_nb_non_jug_m) & (_nb_diff >= 1000).values].reset_index(drop=True)
+                                _nb_oth_part = _nb_rows[(_nb_non_jug_m) & (_jd(_nb_diff) >= 1000).values].copy().reset_index(drop=True)
+                                _nb_oth_diff = _nb_diff[(_nb_non_jug_m) & (_jd(_nb_diff) >= 1000).values].reset_index(drop=True)
                                 # 高配分・全台系画像がチェック済みの機種はその他へ追加しない
                                 if not _nb_oth_part.empty and _checked_img_machines_ex:
                                     _nb_oth_no_img = ~_nb_oth_part["機種名"].isin(_checked_img_machines_ex)
@@ -24672,8 +24655,8 @@ def show_auto_page(with_slump: bool = False) -> None:
                                         _ds_ex = _nb_jug_base["機種名"].apply(
                                             lambda m: _jthresh_ex.get(m, (float("inf"), float("inf")))[1])
                                         _jug_cond_ex = ((_nb_jug_base["合算確率_num"] <= _ps_ex.values) &
-                                                        (_nb_jug_diff2.values >= 0)) | \
-                                                       (_nb_jug_diff2.values >= _ds_ex.values)
+                                                        (_jd(_nb_jug_diff2).values >= 0)) | \
+                                                       (_jd(_nb_jug_diff2).values >= _ds_ex.values)
                                         _nb_jug_part = _nb_jug_base[_jug_cond_ex].copy().reset_index(drop=True)
                                         # 高配分・全台系画像がチェック済みの機種はジャグラー優秀台へ追加しない
                                         if not _nb_jug_part.empty and _checked_img_machines_ex:
@@ -24683,8 +24666,8 @@ def show_auto_page(with_slump: bool = False) -> None:
                                             if with_slump and store == "秋葉原":
                                                 # 秋葉原: diff>=1000でその他へ
                                                 _nb_jug_part_d = _nb_jug_diff2[_jug_cond_ex].reset_index(drop=True)
-                                                _nb_jug_1k = _nb_jug_part[_nb_jug_part_d.values >= 1000].copy().reset_index(drop=True)
-                                                _nb_jug_1k_d = _nb_jug_part_d[_nb_jug_part_d.values >= 1000].reset_index(drop=True)
+                                                _nb_jug_1k = _nb_jug_part[_jd(_nb_jug_part_d).values >= 1000].copy().reset_index(drop=True)
+                                                _nb_jug_1k_d = _nb_jug_part_d[_jd(_nb_jug_part_d).values >= 1000].reset_index(drop=True)
                                                 if not _nb_jug_1k.empty:
                                                     _extra_dfs.append(_nb_jug_1k)
                                                     _extra_diffs.append(_nb_jug_1k_d)
@@ -24700,7 +24683,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                                 _myrows_ex = _df_res[_df_res["機種名"] == _km_y_ex]
                                 if not _myrows_ex.empty:
                                     _mydiff_ex = _diff_res.loc[_myrows_ex.index]
-                                    _mymask_ex = _mydiff_ex >= 1000
+                                    _mymask_ex = _jd(_mydiff_ex) >= 1000
                                     _mygood_ex = _myrows_ex[_mymask_ex.values].copy().reset_index(drop=True)
                                     _mygood_ex_diff = _mydiff_ex[_mymask_ex].reset_index(drop=True)
                                     if not _mygood_ex.empty:
@@ -24733,7 +24716,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                                 _rc_rows_e = _df_res[_df_res["台番"].apply(lambda b: int(b) in _rc_set_e)]
                                 if not _rc_rows_e.empty:
                                     _rc_dr_e = _diff_res.loc[_rc_rows_e.index]
-                                    _rc_1k_e = _rc_dr_e >= 1000
+                                    _rc_1k_e = _jd(_rc_dr_e) >= 1000
                                     if _rc_1k_e.any():
                                         _extra_dfs.append(
                                             _rc_rows_e[_rc_1k_e.values].copy().reset_index(drop=True))
@@ -24748,7 +24731,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                         _jp_rows_ex = _df_res[_df_res["台番"].apply(lambda b: int(b) in _jp_bans_ex)].copy()
                         if not _jp_rows_ex.empty:
                             _jp_dr_ex = _diff_res.loc[_jp_rows_ex.index]
-                            _jp_mask  = _jp_dr_ex >= 1000
+                            _jp_mask  = _jd(_jp_dr_ex) >= 1000
                             _jp_good  = _jp_rows_ex[_jp_mask.values].copy().reset_index(drop=True)
                             _jp_good_d = _jp_dr_ex[_jp_mask].reset_index(drop=True)
                             if not _jp_good.empty:
@@ -24815,7 +24798,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                                       if str(b).split(".")[0].lstrip("-").isdigit()}
                         _jr_oe = _df_res[_df_res["台番"].apply(lambda b: int(b) in _jug_off_e)]
                         _jdr_oe = _diff_res.loc[_jr_oe.index]
-                        _j1k_oe = (_jdr_oe >= 1000).values
+                        _j1k_oe = (_jd(_jdr_oe) >= 1000).values
                         if _j1k_oe.any():
                             _extra_dfs.append(_jr_oe[_j1k_oe].copy().reset_index(drop=True))
                             _extra_diffs.append(_jdr_oe[_j1k_oe].reset_index(drop=True))
@@ -24906,7 +24889,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                         _s2_diff_vals = _diff_res.loc[_df_res[_s2_mask].index]
                         for _thr_rg, _fn_rg in _sonota_extra_thrs:
                             _sk_path_regen = os.path.join(output_dir, _fn_rg)
-                            _sk_bans = set(_df_res[_s2_mask][(_s2_diff_vals.values >= _thr_rg)]["台番"].astype(int))
+                            _sk_bans = set(_df_res[_s2_mask][(_jd(_s2_diff_vals).values >= _thr_rg)]["台番"].astype(int))
                             if _sk_bans:
                                 _sk_df_regen = _son_combined[_son_combined["台番"].apply(lambda b: int(b) in _sk_bans)].copy().reset_index(drop=True)
                                 _save_jpeg(_build_machine_img(_sk_df_regen, "その他の優秀台ピックアップ", None), _sk_path_regen, target_kb=800)
@@ -25103,7 +25086,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                                 if _rgrp.empty:
                                     continue
                                 _rdr = diff_pipe.loc[_rgrp.index]
-                                _rmask = _rdr >= _thr
+                                _rmask = _jd(_rdr) >= _thr
                                 _exec_bans.extend([int(b) for b in _rgrp[_rmask]["台番"].dropna()])
                             if _exec_bans:
                                 _exec_rec_ban_map[_rec_fn_exec] = sorted(_exec_bans)
@@ -25130,9 +25113,9 @@ def show_auto_page(with_slump: bool = False) -> None:
                         result["files"].append(_kout)
                         result["zen_dai_list"].append({
                             "name":         _km,
-                            "count":        int((_kdr > 0).sum()),
+                            "count":        int((_jd(_kdr) > 0).sum()),
                             "total":        len(_kgrp),
-                            "diffs":        sorted([int(d) for d in _kdr.tolist() if int(d) >= 1000], reverse=True),
+                            "diffs":        sorted([int(d) for d in _kdr.tolist() if _jdv(int(d)) >= 1000], reverse=True),
                             "all_avg_diff": int(round(_kdr.mean())), **_jk_of(_kdr),
                             "bans":         [int(b) for b in _kgrp["台番"].tolist()],
                         })
@@ -25174,9 +25157,9 @@ def show_auto_page(with_slump: bool = False) -> None:
                             _rm_stale_image(output_dir, os.path.basename(_kout), log=_log)
                             result["high_ratio_list"].append({
                                 "name":         _km,
-                                "count":        int((_kdr_all > 0).sum()),
+                                "count":        int((_jd(_kdr_all) > 0).sum()),
                                 "total":        len(_kgrp_all),
-                                "diffs":        sorted([int(d) for d in _kdr_p.tolist() if int(d) >= 1000], reverse=True),
+                                "diffs":        sorted([int(d) for d in _kdr_p.tolist() if _jdv(int(d)) >= 1000], reverse=True),
                                 "all_avg_diff": int(round(_kdr_all.mean())), **_jk_of(_kdr_all),
                                 "has_image":    False,
                                 "is_yushu":     True,
@@ -25190,9 +25173,9 @@ def show_auto_page(with_slump: bool = False) -> None:
                         result["files"].append(_kout)
                         result["high_ratio_list"].append({
                             "name":         _km,
-                            "count":        int((_kdr_all > 0).sum()),
+                            "count":        int((_jd(_kdr_all) > 0).sum()),
                             "total":        len(_kgrp_all),
-                            "diffs":        sorted([int(d) for d in _kdr_p.tolist() if int(d) >= 1000], reverse=True),
+                            "diffs":        sorted([int(d) for d in _kdr_p.tolist() if _jdv(int(d)) >= 1000], reverse=True),
                             "all_avg_diff": int(round(_kdr_all.mean())), **_jk_of(_kdr_all),
                             "has_image":    True,
                             "is_yushu":     True,
@@ -25267,14 +25250,14 @@ def show_auto_page(with_slump: bool = False) -> None:
                         for _pk_m in dict.fromkeys(str(_mm) for _mm in _pk_df_k["機種名"]):
                             _pk_m_mask = (_pk_df_k["機種名"] == _pk_m).values
                             _pk_m_dr   = _pk_dr_k[_pk_m_mask]
-                            _pk_1k     = sorted([int(d) for d in _pk_m_dr.tolist() if int(d) >= 1000], reverse=True)
+                            _pk_1k     = sorted([int(d) for d in _pk_m_dr.tolist() if _jdv(int(d)) >= 1000], reverse=True)
                             if not _pk_1k:
                                 continue
                             _pk_full_idx = df_k[df_k["機種名"] == _pk_m].index
                             _pk_full_dr  = diff_k.loc[_pk_full_idx]
                             result["high_ratio_list"].append({
                                 "name":         _pk_m,
-                                "count":        int((_pk_full_dr > 0).sum()),
+                                "count":        int((_jd(_pk_full_dr) > 0).sum()),
                                 "total":        int(len(_pk_full_idx)),
                                 "diffs":        _pk_1k,
                                 "all_avg_diff": int(round(_pk_full_dr.mean())), **_jk_of(_pk_full_dr),
@@ -25315,11 +25298,11 @@ def show_auto_page(with_slump: bool = False) -> None:
                         if not _var_df_ex.empty:
                             _var_dr_ex = diff_v.loc[_var_df_ex.index]
                             if variety_mode == "プラス台":
-                                _vm_ex = _var_dr_ex > 0
+                                _vm_ex = _jd(_var_dr_ex) > 0
                                 _var_df_ex = _var_df_ex[_vm_ex.values].copy(); _var_dr_ex = _var_dr_ex[_vm_ex]
                                 _var_title_ex = "バラエティの優秀台" if store == "高田馬場" else "バラエティのプラス台"
                             elif variety_mode == "+1,000枚以上の優秀台":
-                                _vm_ex = _var_dr_ex >= 1000
+                                _vm_ex = _jd(_var_dr_ex) >= 1000
                                 _var_df_ex = _var_df_ex[_vm_ex.values].copy(); _var_dr_ex = _var_dr_ex[_vm_ex]
                                 _var_title_ex = "バラエティの優秀台"
                             else:
@@ -25329,7 +25312,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                                 _var_df_ex = _var_df_ex.iloc[_vs_ex].reset_index(drop=True)
                                 _var_dr_ex = _var_dr_ex.iloc[_vs_ex].reset_index(drop=True)
                                 # 集計（ピンクバー）は除外前の候補台基準のまま
-                                _var_stat_ex = {"total_diff": int(_var_dr_ex.sum()), "avg_diff": int(round(_var_dr_ex.mean())), "win_count": int((_var_dr_ex > 0).sum()), "total_count": len(_var_df_ex)} if variety_mode == "全台" else None
+                                _var_stat_ex = {"total_diff": int(_var_dr_ex.sum()), "avg_diff": int(round(_var_dr_ex.mean())), "win_count": int((_jd(_var_dr_ex) > 0).sum()), "total_count": len(_var_df_ex)} if variety_mode == "全台" else None
                                 _var_fn_ex  = f"{_make_safe_fn(_var_title_ex)}.jpg"
                                 _var_out_ex = os.path.join(output_dir, _var_fn_ex)
                                 # 🎯掲載台を選ぶ（⑤バラエティ）: 抽出・モード判定・集計のあとに間引く。
@@ -25619,7 +25602,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                             _jp_rows_bm = _jp_df_bm[_jp_df_bm["台番"].apply(lambda b: int(b) in _jp_bans_bm)]
                             if not _jp_rows_bm.empty:
                                 _jp_dr2 = _jp_dr_bm.loc[_jp_rows_bm.index]
-                                _jp_1k_bm = [int(b) for b in _jp_rows_bm[_jp_dr2.values >= 1000]["台番"].dropna()]
+                                _jp_1k_bm = [int(b) for b in _jp_rows_bm[_jd(_jp_dr2).values >= 1000]["台番"].dropna()]
                                 if _jp_1k_bm:
                                     _sonota_bans_ig2 = sorted(set(_sonota_bans_ig2) | set(_jp_1k_bm))
                     if _sonota_bans_ig2:
@@ -25632,7 +25615,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                                     _sk_bm = [
                                         _b for _b in _sonota_bans_ig2
                                         if not (_ig_bm_u2_df[_ig_bm_u2_df["台番"] == _b]).empty
-                                        and int(_ig_bm_u2_dr.loc[_ig_bm_u2_df[_ig_bm_u2_df["台番"] == _b].index[0]]) >= _thr_bmu
+                                        and _jdv(int(_ig_bm_u2_dr.loc[_ig_bm_u2_df[_ig_bm_u2_df["台番"] == _b].index[0]])) >= _thr_bmu
                                     ]
                                     if _sk_bm:
                                         _ig_bm_u[_fn_bmu] = _sk_bm
@@ -25680,18 +25663,18 @@ def show_auto_page(with_slump: bool = False) -> None:
                                 if _filt_ig.empty:
                                     continue
                                 if _is_plus_ig and _run_dr_ig is not None:
-                                    _filt_ig = _filt_ig[_run_dr_ig.loc[_filt_ig.index] > 0]
+                                    _filt_ig = _filt_ig[_jd(_run_dr_ig.loc[_filt_ig.index]) > 0]
                                     _title_ig = f"{_base_ig}のプラス台"
                                 elif _is_1k_ig and _run_dr_ig is not None:
-                                    _filt_ig = _filt_ig[_run_dr_ig.loc[_filt_ig.index] >= 1000]
+                                    _filt_ig = _filt_ig[_jd(_run_dr_ig.loc[_filt_ig.index]) >= 1000]
                                     _title_ig = f"{_base_ig}の優秀台"
                                 elif _is_yushu_ig and _run_dr_ig is not None:
                                     _sg_ig = next((c for c in ["ゲーム数_rounded", "ゲーム数"] if c in _filt_ig.columns), None)
                                     if _sg_ig:
-                                        _sm_ig = (_run_dr_ig.loc[_filt_ig.index] >= 1000) | ((_filt_ig[_sg_ig] >= 1800) & (_run_dr_ig.loc[_filt_ig.index] > 0))
+                                        _sm_ig = (_jd(_run_dr_ig.loc[_filt_ig.index]) >= 1000) | ((_filt_ig[_sg_ig] >= 1800) & (_jd(_run_dr_ig.loc[_filt_ig.index]) > 0))
                                         _filt_ig = _filt_ig[_sm_ig.values]
                                     else:
-                                        _filt_ig = _filt_ig[_run_dr_ig.loc[_filt_ig.index] >= 1000]
+                                        _filt_ig = _filt_ig[_jd(_run_dr_ig.loc[_filt_ig.index]) >= 1000]
                                     _title_ig = f"{_base_ig}の優秀台"
                                 else:
                                     _title_ig = _base_ig
@@ -25727,9 +25710,9 @@ def show_auto_page(with_slump: bool = False) -> None:
                                     _vfilt = _vdf_bm[_vdf_bm["台番"].apply(lambda b: int(b) in _vbns_bm)]
                                     if not _vfilt.empty and _vdr_bm is not None:
                                         if variety_mode == "プラス台":
-                                            _vfilt = _vfilt[_vdr_bm.loc[_vfilt.index] > 0]
+                                            _vfilt = _vfilt[_jd(_vdr_bm.loc[_vfilt.index]) > 0]
                                         elif variety_mode == "+1,000枚以上の優秀台":
-                                            _vfilt = _vfilt[_vdr_bm.loc[_vfilt.index] >= 1000]
+                                            _vfilt = _vfilt[_jd(_vdr_bm.loc[_vfilt.index]) >= 1000]
                                         _ig_bm_u[_vfn_bm] = [int(b) for b in _vfilt["台番"].dropna()]
                             except Exception:
                                 pass
@@ -25838,7 +25821,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                                             _dn_exec = (_it_exec.get("_convertedName")
                                                         or _it_exec.get("displayName")
                                                         or _ig_ban2mac_exec.get(str(_b_exec), str(_b_exec)))
-                                            _sd_exec = not (_is_zentai_exec and _ban2diff_exec.get(str(_b_exec), 0) < 0)
+                                            _sd_exec = not (_is_zentai_exec and _jdv(_ban2diff_exec.get(str(_b_exec), 0)) < 0)
                                             try:
                                                 _g_imgs_exec.append(draw_slump_graph(
                                                     _ig_tmpl_exec, str(_b_exec), _dn_exec,
@@ -26539,7 +26522,6 @@ def show_auto_article_page() -> None:
     if uploaded is None and _art_tb_uploaded is not None:
         uploaded = _art_tb_uploaded
         st.caption(f"📈 自動取得データを使用中: `{uploaded.name}`（手動でアップロードすると優先されます）")
-    _raw_diff_set_source(uploaded)   # 差枚補正なしの対象ページだけ（それ以外は何もしない）
 
     if uploaded is not None:
         st.session_state["art_current_excel"] = uploaded.name
@@ -27796,7 +27778,7 @@ def show_auto_article_page() -> None:
                                     _cstat_a = {
                                         "total_diff":  int(_cds_a.sum()),
                                         "avg_diff":    int(round(_cds_a.mean())),
-                                        "win_count":   int((_cds_a > 0).sum()),
+                                        "win_count":   int((_jd(_cds_a) > 0).sum()),
                                         "total_count": len(_cgrp_a),
                                     }
                                     _art_col_map[_cfn_a] = _cbans_a
@@ -27812,7 +27794,7 @@ def show_auto_article_page() -> None:
                                     _nds2 = _ng["差枚"]
                                     _art_nb_map[_nfn2] = _nbs2
                                     _nst = {"total_diff": int(_nds2.sum()), "avg_diff": int(round(_nds2.mean())),
-                                            "win_count": int((_nds2 > 0).sum()), "total_count": len(_ng)}
+                                            "win_count": int((_jd(_nds2) > 0).sum()), "total_count": len(_ng)}
                                     # 記事用の並び画像は青タイトルバーなし（⑧のNO_BAR出力と揃える）
                                     # 掲載台数に関係なく2倍で描く（WordPress掲載用）
                                     _art_pil.append((_nfn2,
@@ -27979,11 +27961,11 @@ def show_auto_article_page() -> None:
                                     if not _avdf.empty:
                                         _avdr = _apdi.loc[_avdf.index]
                                         if art_variety_mode == "プラス台":
-                                            _avm = _avdr > 0
+                                            _avm = _jd(_avdr) > 0
                                             _avdf = _avdf[_avm.values].copy(); _avdr = _avdr[_avm]
                                             _avtit = "バラエティの優秀台"
                                         elif art_variety_mode == "+1,000枚以上の優秀台":
-                                            _avm = _avdr >= 1000
+                                            _avm = _jd(_avdr) >= 1000
                                             _avdf = _avdf[_avm.values].copy(); _avdr = _avdr[_avm]
                                             _avtit = "バラエティの優秀台"
                                         else:
@@ -29334,9 +29316,9 @@ def show_auto_article_page() -> None:
                             if str(b).split(".")[0].lstrip("-").isdigit()]
                         result["zen_dai_list"].append({
                             "name":         _km,
-                            "count":        int((_kdr > 0).sum()),
+                            "count":        int((_jd(_kdr) > 0).sum()),
                             "total":        len(_kgrp),
-                            "diffs":        sorted([int(d) for d in _kdr.tolist() if int(d) >= 1000], reverse=True),
+                            "diffs":        sorted([int(d) for d in _kdr.tolist() if _jdv(int(d)) >= 1000], reverse=True),
                             "all_avg_diff": int(round(_kdr.mean())), **_jk_of(_kdr),
                             "bans":         [int(b) for b in _kgrp["台番"].tolist()],
                         })
@@ -29367,9 +29349,9 @@ def show_auto_article_page() -> None:
                         # 結果テキスト用の集計は掲載台選択の影響を受けない（元データ基準のまま）
                         result["high_ratio_list"].append({
                             "name":         _km,
-                            "count":        int((_kdr_all > 0).sum()),
+                            "count":        int((_jd(_kdr_all) > 0).sum()),
                             "total":        len(_kgrp_all),
-                            "diffs":        sorted([int(d) for d in _kdr_p2.tolist() if int(d) >= 1000], reverse=True),
+                            "diffs":        sorted([int(d) for d in _kdr_p2.tolist() if _jdv(int(d)) >= 1000], reverse=True),
                             "all_avg_diff": int(round(_kdr_all.mean())), **_jk_of(_kdr_all),
                         })
                         # 🎯掲載台を選ぶ（②個別・優秀台）: 抽出後・画像生成前に台番単位で除外。
@@ -29493,11 +29475,11 @@ def show_auto_article_page() -> None:
                         if not _avf.empty:
                             _avdr_e = _avdr_all.loc[_avf.index]
                             if art_variety_mode == "プラス台":
-                                _avm_e = _avdr_e > 0
+                                _avm_e = _jd(_avdr_e) > 0
                                 _avf = _avf[_avm_e.values].copy(); _avdr_e = _avdr_e[_avm_e]
                                 _avtit_e = "バラエティの優秀台"
                             elif art_variety_mode == "+1,000枚以上の優秀台":
-                                _avm_e = _avdr_e >= 1000
+                                _avm_e = _jd(_avdr_e) >= 1000
                                 _avf = _avf[_avm_e.values].copy(); _avdr_e = _avdr_e[_avm_e]
                                 _avtit_e = "バラエティの優秀台"
                             else:
@@ -35849,7 +35831,7 @@ def _build_variety_panel_grid(
         _m = ban2mac.get(str(_b))
         if not _m:
             continue
-        _d = int(ban2diff.get(str(_b), 0))
+        _d = _jdv(int(ban2diff.get(str(_b), 0)))   # 採用順位は判定用の値
         if _m not in best or _d > best[_m][0]:
             best[_m] = (_d, int(_b))
         if _m not in min_ban or int(_b) < min_ban[_m]:
@@ -35910,7 +35892,7 @@ def _narabi_panel_names(bans: list, ban2mac: dict, ban2diff: dict) -> list[str]:
             continue
         if _m not in seq:
             seq.append(_m)
-        _d = int(ban2diff.get(str(_b), 0))
+        _d = _jdv(int(ban2diff.get(str(_b), 0)))   # 判定用の値
         if best_d is None or _d > best_d:
             best_d = _d
             best_m = _m
@@ -36010,7 +35992,7 @@ def _jug_off_extras(df: "pd.DataFrame", diff: "pd.Series", off_machines: set,
         _r = df[df["機種名"] == _m]
         if _r.empty:
             continue
-        _r = _r[(diff.loc[_r.index] >= 1000).values]
+        _r = _r[(_jd(diff.loc[_r.index]) >= 1000).values]
         if not _r.empty:
             _out.append(_r.copy().reset_index(drop=True))
     if excl_bans:
@@ -37602,6 +37584,7 @@ def _featured_machine_for_bans(bans: list, ban2diff: dict, ban2mac: dict) -> "st
         d = ban2diff.get(b)
         if d is None:
             continue
+        d = _jdv(d)   # 判定用の値
         if best_diff is None or d > best_diff:
             best_diff, best_ban, best_mac = d, b, m
     return best_mac if best_mac is not None else macs[0][1]

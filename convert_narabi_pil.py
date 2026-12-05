@@ -45,6 +45,9 @@ NARABI_CALC_D = False
 # 並び画像（列は対象外）の合算確率を生のゲーム数で出すか（_patch_and_run_narabi(narabi_raw_prob=True) のときだけ True）。
 # 既定 False＝従来どおり50G単位に丸めたゲーム数で出す。表示ゲーム数の丸めはどちらでも変えない。
 NARABI_RAW_PROB = False
+# 差枚補正なしの対象（本体 _raw_diff_on）で、従来なら補正していた並び・列のピンクバー勝ち台数だけを
+# 補正後の判定値で数えるか（表示の差枚・総差枚・平均は元値のまま）。既定 False＝従来どおり。
+WIN_JUDGE_CALC_D = False
 # __COL_CALC_D_INJECT__
 
 # 結果ポスト系の新デザイン（2026-09-10）。
@@ -508,7 +511,9 @@ for run_idx, (run, title, _dup_set) in enumerate(_JOBS):
     # --- ピンクのサマリーバー ---
     total_diff  = int(round(diff_raw_s.sum()))
     avg_diff    = int(round(diff_raw_s.mean()))
-    win_count   = int((diff_raw_s > 0).sum())
+    _win_s = (diff_raw_s.apply(_pipeline_calc_d)
+              if WIN_JUDGE_CALC_D and (run_idx >= len(runs) or NARABI_CALC_D) else diff_raw_s)
+    win_count   = int((_win_s > 0).sum())
     total_count = len(diff_raw_s)
     win_rate    = win_count / total_count * 100
 

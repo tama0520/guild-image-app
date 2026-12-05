@@ -211,7 +211,7 @@ Excel 1ファイルから3ステップで全画像を生成する：
 | [`docs/specs/narabi_retsu.md`](docs/specs/narabi_retsu.md) | 列画像・列仕掛けの表記と除外・並び記入枠・⑧列画像の補正後差枚 |
 | [`docs/specs/result_images.md`](docs/specs/result_images.md) | 表画像デザイン・スランプグラフ・液晶はめ込み／停止・#FFFFCB背景・side画像・青タイトルバー・パネル対象・手入力画像のスランプ・スロバース用スランプ・スロバースX投稿用画像結合（スロバース用11店舗）・4店舗スランプ付きのX投稿用画像（追加方式） |
 | [`docs/specs/result_text.md`](docs/specs/result_text.md) | 結果テキストの記号・表記・新小岩⑤・新大久保はにぃポスト・渋谷新館オススメポスター・スロバース用結果テキスト・スロバース用AI文章生成（Claude API） |
-| [`docs/specs/result_post_stores.md`](docs/specs/result_post_stores.md) | 新宿歌舞伎町3系統・新小岩⑤ジャグラー・稲毛/新小岩/3店舗のslotterguild取得・slotterguild取得の診断ログ・slotterguild Cloud手動取込・gap猫撤去・マイジャグVI・ジャグラー閾値記憶・3対象の差枚をPision元値で表示（判定は従来・f973b94で安全装置廃止＝どんな差枚でも元値表示） |
+| [`docs/specs/result_post_stores.md`](docs/specs/result_post_stores.md) | 新宿歌舞伎町3系統・新小岩⑤ジャグラー・稲毛/新小岩/3店舗のslotterguild取得・slotterguild取得の診断ログ・slotterguild Cloud手動取込・gap猫撤去・マイジャグVI・ジャグラー閾値記憶・3対象の差枚をPision元値で表示（判定は従来・f973b94で安全装置廃止＝どんな差枚でも元値表示・80199a2で各台の表示だけ+19,000枚上限） |
 | [`docs/specs/rote.md`](docs/specs/rote.md) | ローテ画像・ランキング・週間／月間オススメ表・ローテ結果テキスト・渋谷新館／新宿歌舞伎町ローテ |
 | [`docs/specs/article_common.md`](docs/specs/article_common.md) | 記事用の共通処理・HQ化・⑧再実行・日付切替保存（B2）・2F/3F・高配分と末尾の重複・記事コメント同期 |
 | [`docs/specs/article_takadanobaba.md`](docs/specs/article_takadanobaba.md) | 高田馬場の記事用ページとWordPress下書き連携 |

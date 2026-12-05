@@ -12344,6 +12344,45 @@ def _xpost_add_manifest_update(final_dir: str, removed: list, added: list) -> "s
             pass
 
 
+# 4店舗追加分（_xpost_finalize_add）だけ：確定時と⑧で寸法が違う素材を、確定時の寸法へ収めてよい範囲。
+# ⑥と⑧の描画の違い（並び画像は⑧だけ外部の並びスクリプトで描く）で出る数％の差だけを吸収する。
+# 実データ（2026-12-04 上野新館の並び画像7枚）は 幅+4.2〜4.7%・高さ+2.4〜3.5%・縦横比の差1.1〜2.0%。
+_XPOST_FIT_MAX_SCALE = 0.15    # 幅・高さそれぞれ、確定時の ±15% まで
+_XPOST_FIT_MAX_ASPECT = 0.05   # 縦横比の差 5% まで
+
+
+def _xpost_fit_ok(src: tuple, dst: tuple) -> bool:
+    """⑧の素材の寸法 src を確定時の寸法 dst へ収めてよいか（_XPOST_FIT_MAX_SCALE／_XPOST_FIT_MAX_ASPECT 以内）。"""
+    try:
+        _w, _h = int(src[0]), int(src[1])
+        _W, _H = int(dst[0]), int(dst[1])
+    except Exception:
+        return False
+    if min(_w, _h, _W, _H) <= 0:
+        return False
+    _lo, _hi = 1.0 - _XPOST_FIT_MAX_SCALE, 1.0 + _XPOST_FIT_MAX_SCALE
+    if not (_lo <= _w / _W <= _hi and _lo <= _h / _H <= _hi):
+        return False
+    _a = (_w / _h) / (_W / _H)
+    return max(_a, 1.0 / _a) <= 1.0 + _XPOST_FIT_MAX_ASPECT
+
+
+def _xpost_fit_to_size(img: "Image.Image", size: tuple) -> "Image.Image":
+    """4店舗追加分（_xpost_finalize_add）だけ：⑧で作り直した素材を、確定時の寸法 size のキャンバスへ収める。
+    縦横比は保ったまま拡大縮小して中央に置き、余りは白（4店舗追加分の余白と同じ地の色）で埋める（歪ませない）。
+    寸法が同じならそのまま返す（画素は変えない）。"""
+    _W, _H = int(size[0]), int(size[1])
+    _w, _h = img.size
+    if (_w, _h) == (_W, _H):
+        return img
+    _r = min(_W / _w, _H / _h)
+    _nw, _nh = max(1, min(_W, round(_w * _r))), max(1, min(_H, round(_h * _r)))
+    _im = img.convert("RGB").resize((_nw, _nh), Image.LANCZOS)
+    _cv = Image.new("RGB", (_W, _H), (255, 255, 255))
+    _cv.paste(_im, ((_W - _nw) // 2, (_H - _nh) // 2))
+    return _cv
+
+
 def _xpost_finalize_add(store: str, output_dir: str, final_dir: str, excel_name: str,
                         with_slump: bool) -> "list | None":
     """4店舗（_xpost_add_mode）の⑧の最後：確定済みの配置なら、スロバース用と同じ結合・同じJPEG・同じ名前
@@ -12419,10 +12458,25 @@ def _xpost_finalize_add(store: str, output_dir: str, final_dir: str, excel_name:
             imgs[_i] = _im.copy()
         sizes[_i] = tuple(imgs[_i].size)
     diff = [i for i in used if tuple((rec.get("sizes") or {}).get(i, ())) != sizes[i]]
+    # 2026-12-05：寸法が確定時と少し違う素材（例：⑧の並び画像は外部スクリプトで描くため⑥より数％大きい）は止めずに、
+    # 縦横比を保ったまま確定時の寸法へ収めて使う（余りは白）。配置計算は確定時の寸法のまま＝完成プレビューと同じ割り付け。
+    # 許容範囲（_xpost_fit_ok）を超える素材・確定時の寸法が記録に無い素材は、従来どおり作らない。
+    _fit = []
+    for _i in diff:
+        _rsz = tuple((rec.get("sizes") or {}).get(_i, ()))
+        if len(_rsz) == 2 and _xpost_fit_ok(sizes[_i], _rsz):
+            imgs[_i] = _xpost_fit_to_size(imgs[_i], _rsz)
+            sizes[_i] = tuple(int(_v) for _v in _rsz)
+            _fit.append(_i)
+    diff = [i for i in diff if i not in _fit]
     if diff:
-        st.warning("⚠️ X投稿用：確定時と寸法が違う素材があるため、X投稿用画像は作りませんでした"
-                   "（従来の画像・結果テキストは出力済み。プレビューを作り直して配置を確定してください）：" + "、".join(diff))
+        st.warning("⚠️ X投稿用：確定時と寸法が大きく違う素材があるため、X投稿用画像は作りませんでした"
+                   "（従来の画像・結果テキストは出力済み。プレビューを作り直して配置を確定してください）：" + "、".join(
+                       f"{i}（確定時{_rs.get(i)}→今回{sizes[i]}）" for i in diff))
         return _done(None)
+    if _fit:
+        st.caption("ℹ️ X投稿用：確定時と寸法が少し違う素材は、縦横比を保ったまま確定時の寸法へ収めて結合しました"
+                   "（個別画像そのものは変えていません）：" + "、".join(_fit))
     _n_out = sum(1 for _fr in lay["frames"] if _xl.plan_frame(_fr["cols"], sizes) is not None)
     _clash = [_f for _f in _foreign if int(_f[:3]) <= _n_out]
     if _clash:

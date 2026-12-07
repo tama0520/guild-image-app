@@ -16328,6 +16328,9 @@ _FLOOR_SPLIT_MACHINES: tuple[str, ...] = ("マイジャグV", "ファンキー2"
 # 記事用②の予測変換にも階別バリアント（・2F / ・3F）を出す店舗。
 # ★通常ページ側の `store == "新宿歌舞伎町"` 分岐は変更しない（別ページの別仕様）。
 _ART_FLOOR_SPLIT_STORES: "frozenset[str]" = frozenset({"新宿歌舞伎町"})
+# 記事用②だけで階別バリアントを追加で出す機種（2026-12-07 追加）。
+# ★通常ページ（結果ポスト用・スランプ付き・かぶぱ・モグ玄）が使う _FLOOR_SPLIT_MACHINES は変えない。
+_ART_FLOOR_SPLIT_EXTRA_MACHINES: tuple[str, ...] = ("マイジャグVI",)
 
 
 def _floor_variant_names(base: str) -> list[str]:
@@ -27032,7 +27035,7 @@ def show_auto_article_page() -> None:
         # 「基本名・2F」「基本名・3F」も出す（通常ページと同じ _floor_variant_names）。
         # 抽出は _resolve_kojin_name() が担当するので新しい分割処理は作らない。
         if store in _ART_FLOOR_SPLIT_STORES:
-            _kj_extra = [_v for _fm in _FLOOR_SPLIT_MACHINES
+            _kj_extra = [_v for _fm in _FLOOR_SPLIT_MACHINES + _ART_FLOOR_SPLIT_EXTRA_MACHINES
                          for _v in _floor_variant_names(_fm)
                          if _v not in _kojin_candidates]
             if _kj_extra:

@@ -209,7 +209,7 @@ Excel 1ファイルから3ステップで全画像を生成する：
 | [`docs/specs/input_persistence.md`](docs/specs/input_persistence.md) | auto_page_inputs.json・②個別画像の日付単位保存・⑤オススメの永続化・初期値の受け渡し・同日再取得 |
 | [`docs/specs/result_extraction.md`](docs/specs/result_extraction.md) | 判定条件・旧スクリプト・②全台除外・📝記入部分のみ・🎯掲載台を選ぶ・その他／ジャグラーの再振り分け・_dedup_previews |
 | [`docs/specs/narabi_retsu.md`](docs/specs/narabi_retsu.md) | 列画像・列仕掛けの表記と除外・並び記入枠・⑧列画像の補正後差枚 |
-| [`docs/specs/result_images.md`](docs/specs/result_images.md) | 表画像デザイン・スランプグラフ・液晶はめ込み／停止・#FFFFCB背景・side画像・青タイトルバー・パネル対象・手入力画像のスランプ・スロバース用スランプ・スロバースX投稿用画像結合（スロバース用11店舗）・4店舗スランプ付きのX投稿用画像（追加方式）・「その他」店舗／結果ポスト用（page=auto）のX投稿用画像（確定配置から001.jpg〜を⑦／⑧で出力・ZIPにも） |
+| [`docs/specs/result_images.md`](docs/specs/result_images.md) | 表画像デザイン・スランプグラフ・液晶はめ込み／停止・#FFFFCB背景・side画像・青タイトルバー・パネル対象・手入力画像のスランプ・スロバース用スランプ・スロバースX投稿用画像結合（スロバース用11店舗）・4店舗スランプ付きのX投稿用画像（追加方式）・「その他」店舗／結果ポスト用（page=auto）のX投稿用画像（確定配置から00_X投稿_001.jpg〜を⑦／⑧で出力・ZIPにも） |
 | [`docs/specs/result_text.md`](docs/specs/result_text.md) | 結果テキストの記号・表記・新小岩⑤・新大久保はにぃポスト・渋谷新館オススメポスター・スロバース用結果テキスト・スロバース用AI文章生成（Claude API） |
 | [`docs/specs/result_post_stores.md`](docs/specs/result_post_stores.md) | 新宿歌舞伎町3系統・新小岩⑤ジャグラー・稲毛/新小岩/3店舗のslotterguild取得・slotterguild取得の診断ログ・slotterguild Cloud手動取込・gap猫撤去・マイジャグVI・ジャグラー閾値記憶・3対象の差枚をPision元値で表示（判定は従来・f973b94で安全装置廃止＝どんな差枚でも元値表示・80199a2で各台の表示だけ+19,000枚上限） |
 | [`docs/specs/rote.md`](docs/specs/rote.md) | ローテ画像・ランキング・週間／月間オススメ表・ローテ結果テキスト・渋谷新館／新宿歌舞伎町ローテ |

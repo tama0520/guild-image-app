@@ -12289,7 +12289,9 @@ def _xpost_editor(store: str, excel_name: str, with_slump: bool, exec_label: str
                          "mb": round(len(_data) / 1_000_000, 2), "q": _q,
                          "ncol": len([c for c in _fr["cols"] if c["items"]])})
     _xpost_component()(materials=mats, layout=layout, rev=st.session_state[rev_key], previews=previews,
-                       key=_ek, default=None)
+                       key=_ek, default=None,
+                       # 「その他」店舗（プレビュー専用）だけ：部品内の説明を「出力しない」表記へ切り替える
+                       **({"preview_only": True} if _xpost_other_mode(store) else {}))
 
     _b1, _b2, _b3 = st.columns(3)
     with _b1:

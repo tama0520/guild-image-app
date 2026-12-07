@@ -82,6 +82,8 @@
 function send(type, data){ window.parent.postMessage(Object.assign({isStreamlitMessage:true, type:type}, data||{}), "*"); }
 let MAT = {}, ORDER = [], L = null, REV = null, HIST = [], SEL = null, DRAGGING = false;
 let PV = [], PVLAY = "", CUR = null, FIT = "fit";
+// 「その他」店舗（プレビュー専用・001.jpg〜を出力しない）のときだけ true。説明文の切り替えにだけ使う
+let PONLY = false;
 // 枠は1〜8枚目（すべて通常の配置枠・固定枠なし）。完成プレビュー：サーバーで⑧と同じ結合・表示中の枠・表示方法
 const NF = 8, MC = 4;
 
@@ -94,6 +96,7 @@ window.addEventListener("message", function(ev){
   if(a.rev !== REV || !L){ REV = a.rev; L = norm(a.layout); HIST = []; SEL = null; }
   else { L = norm(L); }
   PV = a.previews || []; PVLAY = JSON.stringify(norm(a.layout));
+  PONLY = !!a.preview_only;
   if(!DRAGGING) render();
 });
 send("streamlit:componentReady", {apiVersion:1});
@@ -277,16 +280,24 @@ function pvPane(){
   const stale = JSON.stringify(L) !== PVLAY;
   const body = el("div", {class: "pvbody " + FIT + (stale ? " stale" : "")});
   if(p){
-    const im = el("img", {src: p.url, alt: p.name + " の完成プレビュー", draggable: "false"});
+    const im = el("img", {src: p.url, alt: (PONLY ? "■" + (p.frame+1) + "枚目" : p.name) + " の完成プレビュー", draggable: "false"});
     im.addEventListener("load", follow);
     body.append(im);
     if(stale) body.append(el("span", {class: "pvstale", text: "更新中…"}));
     pane.append(body);
+    if(PONLY){
+      pane.append(el("div", {class: "pvcap", text:
+        "■" + (p.frame+1) + "枚目（横" + p.ncol + "列）の完成イメージ " + p.w + "×" + p.h + "px・縦横比 1:" + p.ratio +
+        "・余白 " + p.blank + "%" +
+        (p.scale < 99.95 ? "・全体を" + p.scale + "%に縮小して表示" : "・素材は等倍")}));
+      pane.append(el("div", {class: "pvcap", text: "完成画像プレビュー専用です。画像ファイルの出力は行いません。ここには配置できません。表示は縮小・縦横比はそのまま。青い部分が余白です。"}));
+    } else {
     pane.append(el("div", {class: "pvcap", text:
       p.name + "（■" + (p.frame+1) + "枚目・横" + p.ncol + "列）出力 " + p.w + "×" + p.h + "px・縦横比 1:" + p.ratio +
       "・余白 " + p.blank + "%・JPEG " + p.mb + "MB（品質" + p.q + "）" +
       (p.scale < 99.95 ? "・全体を" + p.scale + "%に縮小して出力" : "・素材は等倍")}));
     pane.append(el("div", {class: "pvcap", text: "確認専用（ここには配置できません）。表示は縮小・縦横比はそのまま。青い部分が余白です。"}));
+    }
   } else {
     body.append(el("div", {class: "pvnone", text: f == null ? "配置するとここに完成画像が出ます" : (stale ? "更新中…" : "この枠は未使用です")}));
     pane.append(body);

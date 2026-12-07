@@ -11398,9 +11398,21 @@ _XPOST_OUT_RE = re.compile(r"^\d{3}\.jpg$")               # 出力する結合�
 _XPOST_OLD_OUT_RE = re.compile(r"^X投稿用_\d+\.jpg$")     # 旧名（2026-11-09 の 34beee3）。再実行時に置き換える
 
 
-def _xpost_out_name(n: int) -> str:
-    """結合画像の出力ファイル名（使った枠を詰めた連番：1→001.jpg）。"""
+# 2026-12-07：「その他」・結果ポスト用（_xpost_preview_only）の29店舗だけ、合成画像を 00_X投稿_001.jpg〜 にする
+# （エクスプローラーの名前昇順で、個別画像 01_〜 より前に連続して並ぶ）。4店舗・スロバース用は 001.jpg〜 のまま。
+_XPOST_PV_OUT_RE = re.compile(r"^00_X投稿_\d{3}\.jpg$")
+
+
+def _xpost_out_name(n: int, store: "str | None" = None) -> str:
+    """結合画像の出力ファイル名（使った枠を詰めた連番：1→001.jpg／29店舗は 00_X投稿_001.jpg）。"""
+    if store is not None and _xpost_preview_only(store):
+        return f"00_X投稿_{n:03d}.jpg"
     return f"{n:03d}.jpg"
+
+
+def _xpost_add_out_re(store: str):
+    """_xpost_finalize_add が出す合成画像の名前の型（29店舗は 00_X投稿_NNN.jpg・4店舗は NNN.jpg）。"""
+    return _XPOST_PV_OUT_RE if _xpost_preview_only(store) else _XPOST_OUT_RE
 
 
 def _xpost_is_out(fn: str) -> bool:
@@ -12310,7 +12322,7 @@ def _xpost_editor(store: str, excel_name: str, with_slump: bool, exec_label: str
                 _pv_cache.clear()
             _pv_cache[_pk] = _xpost_preview_url(_data)
         _s = _xl.frame_summary(_g)
-        previews.append({"frame": _fi, "name": _xpost_out_name(_n), "url": _pv_cache[_pk],
+        previews.append({"frame": _fi, "name": _xpost_out_name(_n, store), "url": _pv_cache[_pk],
                          "w": _s["width"], "h": _s["height"], "ratio": round(_s["ratio"], 2),
                          "blank": round(_s["blank"] * 100, 1), "scale": round(_s["downscale"] * 100, 1),
                          "mb": round(len(_data) / 1_000_000, 2), "q": _q,
@@ -12345,15 +12357,16 @@ def _xpost_editor(store: str, excel_name: str, with_slump: bool, exec_label: str
     _add = _xpost_add_mode(store)
     _oth = _xpost_preview_only(store)   # 「その他」・結果ポスト用（確定済みなら⑦／⑧で 001.jpg〜 を追加出力）
     if _oth:
-        st.caption(f"ℹ️ 確定した配置から X投稿用の完成画像を生成し、{_xn}実行時に 001.jpg〜 として出力フォルダ（ZIPにも）へ保存します"
+        st.caption(f"ℹ️ 確定した配置から X投稿用の完成画像を生成し、{_xn}実行時に 00_X投稿_001.jpg〜 として出力フォルダ（ZIPにも）へ保存します"
                    "（下の「🖼️ X投稿用の完成画像」と右の完成画像プレビューで確認できます）。")
     if _conf_ok and (_add or _oth):
         st.success(f"✅ 配置は確定済みです。{_xn}で従来の画像・結果テキストに加えて、"
-                   "001〜008.jpg（使った枚数分）を出力します。")
+                   + ("00_X投稿_001〜008.jpg" if _oth else "001〜008.jpg") + "（使った枚数分）を出力します。")
     elif _conf_ok:
         st.success(f"✅ 配置は確定済みです。{_xn}で 001〜008.jpg（使った枚数分）と結果テキストだけを出力します。")
     elif _used and (_add or _oth):
-        st.warning(f"⚠️ 配置が未確定です。X投稿用画像（001.jpg〜）が必要なときは、{_xn}の前に「✅ この配置で確定」を"
+        st.warning(f"⚠️ 配置が未確定です。X投稿用画像（{'00_X投稿_001.jpg' if _oth else '001.jpg'}〜）が必要なときは、"
+                   f"{_xn}の前に「✅ この配置で確定」を"
                    f"押してください（未確定のままでも{_xn}は実行でき、従来の画像・結果テキストだけを出力します）。")
     elif _used:
         st.warning(f"⚠️ 配置が未確定です。{_xn}の前に「✅ この配置で確定」を押してください"
@@ -12556,7 +12569,7 @@ def _xpost_add_owned(final_dir: str) -> dict:
     戻り値: {ファイル名: [大きさ, 更新時刻ns]}。手置き・記録後に変わったファイルは含めない。"""
     out = {}
     for _rel, (_sz, _mt) in _out_manifest_load(final_dir).items():
-        if "/" in _rel or not _XPOST_OUT_RE.match(_rel):
+        if "/" in _rel or not (_XPOST_OUT_RE.match(_rel) or _XPOST_PV_OUT_RE.match(_rel)):
             continue
         _fp = os.path.join(final_dir, _rel)
         try:
@@ -12663,8 +12676,9 @@ def _xpost_finalize_add(store: str, output_dir: str, final_dir: str, excel_name:
     _direct = os.path.normcase(os.path.abspath(output_dir)) == os.path.normcase(os.path.abspath(final_dir))
     _owned = _xpost_add_owned(final_dir) if not _IS_CLOUD else {}
     # 手置きの可能性がある 001.jpg〜（一覧に無い・記録後に変わった）は上書きしない
+    _ore = _xpost_add_out_re(store)   # 今回出す名前の型（29店舗＝00_X投稿_NNN.jpg）
     _foreign = sorted(_f for _f in os.listdir(final_dir)
-                      if _XPOST_OUT_RE.match(_f) and _f not in _owned) if os.path.isdir(final_dir) else []
+                      if _ore.match(_f) and _f not in _owned) if os.path.isdir(final_dir) else []
     _removed = []
     if _direct and not _IS_CLOUD:
         # ⑧📝：前回この機能で出した 001.jpg〜 を外す（今回の出力へ混ざらないように・確定の有無によらない）
@@ -12700,7 +12714,8 @@ def _xpost_finalize_add(store: str, output_dir: str, final_dir: str, excel_name:
     _cands: dict = {}
     for _f in sorted(os.listdir(output_dir)):
         _p = os.path.join(output_dir, _f)
-        if not os.path.isfile(_p) or not _f.lower().endswith((".jpg", ".jpeg", ".png")) or _xpost_is_out(_f):
+        if (not os.path.isfile(_p) or not _f.lower().endswith((".jpg", ".jpeg", ".png")) or _xpost_is_out(_f)
+                or _XPOST_PV_OUT_RE.match(_f)):
             continue
         _cands.setdefault(_xl.bare(_f), []).append(_p)
     files: dict = {}
@@ -12757,7 +12772,7 @@ def _xpost_finalize_add(store: str, output_dir: str, final_dir: str, excel_name:
         for _i in used:
             imgs[_i] = _xpost_widen_img(imgs[_i], sizes[_i])
     _n_out = sum(1 for _fr in lay["frames"] if _xl.plan_frame(_fr["cols"], sizes) is not None)
-    _clash = [_f for _f in _foreign if int(_f[:3]) <= _n_out]
+    _clash = [_f for _f in _foreign if int(_f[-7:-4]) <= _n_out]
     if _clash:
         st.warning("⚠️ X投稿用：出力フォルダに、このアプリの記録に無い（手置き・変更済みの可能性がある）"
                    + "・".join(_clash) + " があるため、上書きせずX投稿用画像は作りませんでした。")
@@ -12785,7 +12800,7 @@ def _xpost_finalize_add(store: str, output_dir: str, final_dir: str, excel_name:
         return _done(None)
     outs = []
     for _n, _tp in enumerate(tmp_paths, 1):
-        _fn = _xpost_out_name(_n)
+        _fn = _xpost_out_name(_n, store)
         os.replace(_tp, os.path.join(output_dir, _fn))
         outs.append(_fn)
     st.success("✅ X投稿用：" + "・".join(outs) + " を追加で出力しました（従来の画像・結果テキストはそのまま）。")

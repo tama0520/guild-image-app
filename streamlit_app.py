@@ -11477,7 +11477,8 @@ def _xpost_on(store: str) -> bool:
 
 # 2026-12-07：「その他」（store_settings/_other_stores.json の店舗）のスランプ付き結果（page=other_slump）だけに、
 # 4店舗と同じ「🧩 X投稿用の画像（最大8枚）」エディター（配置編集・完成画像プレビュー）を追加する。
-# **プレビュー専用**：⑦／⑧の出力・ZIP・結果テキストは従来どおりで、001.jpg〜 は作らない（_xpost_on は False のまま）。
+# 2026-12-07 後発：⑦／⑧では4店舗と同じく「確定済みなら従来の出力に 001.jpg〜 を追加」する（_xpost_finalize_add）。
+# 個別画像・結果テキストは従来どおりで、ZIP には出力フォルダの 001.jpg〜 も入る（_xpost_on は False のまま）。
 # AI文章欄は出さない。マルハン大山（YG用と二重所属）は「その他」から開いたとき（src=other）だけ。
 # スロバース用（_sloverse_stores.json の「その他」グループを含む）・YG用経由・既存店舗は対象外。
 _XPOST_OTHER_PAGES: "frozenset[str]" = frozenset({"other_slump"})
@@ -11497,7 +11498,7 @@ def _xpost_other_mode(store: str) -> bool:
 
 # 2026-12-07：データ画像生成の「⚡ 結果ポスト用」（page=auto）の通常店舗（STORES）だけにも、同じ
 # 「🧩 X投稿用の画像（最大8枚）」エディター（配置編集・完成画像プレビュー）を追加する。「その他」と同じ
-# **プレビュー専用**：⑦の出力・ZIP・結果テキストは従来どおりで、001.jpg〜 は作らない（_xpost_on は False のまま）。
+# 2026-12-07 後発：⑦／⑧では「その他」と同じく、確定済みなら従来の出力に 001.jpg〜 を追加する（_xpost_finalize_add）。
 # AI文章欄は出さない。スロバース用（page=auto を共用）・スランプ付き・記事用・YG用・「その他」は対象外。
 _XPOST_AUTO_PAGES: "frozenset[str]" = frozenset({"auto"})
 # 結果ポスト用（page=auto）のうち、このエディターを出さない店舗（個別画像を作らず台番一覧だけのため）。
@@ -11516,7 +11517,7 @@ def _xpost_auto_mode(store: str) -> bool:
 
 
 def _xpost_preview_only(store: str) -> bool:
-    """001.jpg〜を出力しないプレビュー専用のエディターか（「その他」＋結果ポスト用の通常店舗）。"""
+    """「その他」＋結果ポスト用の通常店舗のエディターか（29店舗。⑦／⑧で確定済みなら 001.jpg〜 を追加出力する）。"""
     return _xpost_other_mode(store) or _xpost_auto_mode(store)
 
 
@@ -12315,9 +12316,7 @@ def _xpost_editor(store: str, excel_name: str, with_slump: bool, exec_label: str
                          "mb": round(len(_data) / 1_000_000, 2), "q": _q,
                          "ncol": len([c for c in _fr["cols"] if c["items"]])})
     _xpost_component()(materials=mats, layout=layout, rev=st.session_state[rev_key], previews=previews,
-                       key=_ek, default=None,
-                       # 「その他」店舗（プレビュー専用）だけ：部品内の説明を「出力しない」表記へ切り替える
-                       **({"preview_only": True} if _xpost_preview_only(store) else {}))
+                       key=_ek, default=None)
 
     _b1, _b2, _b3 = st.columns(3)
     with _b1:
@@ -12344,22 +12343,16 @@ def _xpost_editor(store: str, excel_name: str, with_slump: bool, exec_label: str
     # 実行ステップの番号は、エディター内の実行ボタンと同じ（ページの番号から決まる・無ければ従来の⑧）
     _xn = exec_label or run_label or "⑧"
     _add = _xpost_add_mode(store)
-    _oth = _xpost_preview_only(store)   # 「その他」・結果ポスト用：プレビュー専用（001.jpg〜は出力しない）
+    _oth = _xpost_preview_only(store)   # 「その他」・結果ポスト用（確定済みなら⑦／⑧で 001.jpg〜 を追加出力）
     if _oth:
-        st.caption("ℹ️ 配置から X投稿用の完成画像を合成し、下の「🖼️ X投稿用の完成画像」と右の完成画像プレビューに表示します"
-                   f"（配置を変えると作り直します）。{_xn}の出力（個別画像・結果テキスト・ZIP）は従来どおりで、"
-                   "完成画像のファイル（001.jpg〜）は保存しません。")
-    if _conf_ok and _oth:
-        st.success("✅ 配置は確定済みです（完成画像プレビューで確認できます）。")
-    elif _used and _oth:
-        st.info("ℹ️ 配置は未確定です（確定しなくても完成画像プレビューは確認でき、"
-                f"{_xn}も従来どおり実行できます）。")
-    elif _conf_ok and _add:
+        st.caption(f"ℹ️ 確定した配置から X投稿用の完成画像を生成し、{_xn}実行時に 001.jpg〜 として出力フォルダ（ZIPにも）へ保存します"
+                   "（下の「🖼️ X投稿用の完成画像」と右の完成画像プレビューで確認できます）。")
+    if _conf_ok and (_add or _oth):
         st.success(f"✅ 配置は確定済みです。{_xn}で従来の画像・結果テキストに加えて、"
                    "001〜008.jpg（使った枚数分）を出力します。")
     elif _conf_ok:
         st.success(f"✅ 配置は確定済みです。{_xn}で 001〜008.jpg（使った枚数分）と結果テキストだけを出力します。")
-    elif _used and _add:
+    elif _used and (_add or _oth):
         st.warning(f"⚠️ 配置が未確定です。X投稿用画像（001.jpg〜）が必要なときは、{_xn}の前に「✅ この配置で確定」を"
                    f"押してください（未確定のままでも{_xn}は実行でき、従来の画像・結果テキストだけを出力します）。")
     elif _used:
@@ -12369,10 +12362,7 @@ def _xpost_editor(store: str, excel_name: str, with_slump: bool, exec_label: str
     if _off_chg:
         st.warning(f"⚠️ ⑥でチェックを変えた画像があります（まだ「🔄 その他を更新」を押していません）："
                    + "、".join(_xl.bare(f)[:-4] for f in _off_chg)
-                   + (f"。チェックを外した画像の台は{_xn}で「その他の優秀台ピックアップ」へ移るため、その他の画像の内容が"
-                      "変わり、完成画像プレビューと違うものになります。⑥の「🔄 その他を更新」を押してから配置を確認してください。"
-                      if _oth else
-                      f"。チェックを外した画像の台は{_xn}で「その他の優秀台ピックアップ」へ移るため、その他の画像の大きさが"
+                   + (f"。チェックを外した画像の台は{_xn}で「その他の優秀台ピックアップ」へ移るため、その他の画像の大きさが"
                       f"変わり、X投稿用画像が作られません。⑥の「🔄 その他を更新」を押してから配置を確定してください。"))
     _both = [i for i in _used if i.endswith("_side.jpg") and (i[:-9] + ".jpg") in _used]
     if _both:
@@ -12380,10 +12370,8 @@ def _xpost_editor(store: str, excel_name: str, with_slump: bool, exec_label: str
                    + "、".join(i[:-9] for i in _both))
     _un = _xpost_unplaced_warn(order, imgs, layout)
     if _un and _used:
-        st.warning(("⚠️ 未配置の素材があります（完成画像プレビューには入りません・個別画像は従来どおり出力します）："
-                    if _oth else
-                    f"⚠️ 未配置の素材があります（X投稿用画像には入りません・個別画像は従来どおり出力します）："
-                    if _add else f"⚠️ 未配置の素材があります（{_xn}では出力されません）：")
+        st.warning((f"⚠️ 未配置の素材があります（X投稿用画像には入りません・個別画像は従来どおり出力します）："
+                    if (_add or _oth) else f"⚠️ 未配置の素材があります（{_xn}では出力されません）：")
                    + "、".join(meta[i]["label"] for i in _un))
 
     # 完成画像はエディター右側の「完成画像プレビュー」（1〜8枚目を切り替え）で見る（下に重ねて表示しない）。
@@ -12391,10 +12379,10 @@ def _xpost_editor(store: str, excel_name: str, with_slump: bool, exec_label: str
     for _pv in previews:
         if _pv["scale"] < _xl.WARN_SCALE * 100:
             st.warning(f"⚠️ {_pv['name']}：長辺が{_xl.MAX_LONG}pxを超えるため、完成画像全体を{_pv['scale']}%に縮小して"
-                       + ("表示します" if _oth else "出力します")
+                       + "出力します"
                        + "（50%未満：文字が小さくなります。列を減らすか、別の枚に分けてください）。")
-    # プレビュー専用（「その他」・結果ポスト用）だけ：合成した完成画像そのもの（⑧の 001.jpg〜 と同じ結合・同じJPEG）を
-    # エディターの直下に大きく表示する。ファイルには保存しない。4店舗・スロバース用には出さない（従来どおり）
+    # 「その他」・結果ポスト用だけ：合成した完成画像そのもの（⑦／⑧の 001.jpg〜 と同じ結合・同じJPEG）を
+    # エディターの直下に大きく表示する（ファイルへの保存は⑦／⑧の _xpost_finalize_add）。4店舗・スロバース用には出さない
     if _oth and _frames:
         st.markdown(f"#### 🖼️ X投稿用の完成画像（{len(_frames)}枚）")
         _pv_cols = st.columns(2)
@@ -12742,7 +12730,7 @@ def _xpost_finalize_add(store: str, output_dir: str, final_dir: str, excel_name:
     # 縦横比を保ったまま確定時の寸法へ収めて使う（余りは白）。配置計算は確定時の寸法のまま＝完成プレビューと同じ割り付け。
     # 許容範囲（_xpost_fit_ok）を超える素材・確定時の寸法が記録に無い素材は、従来どおり作らない。
     # 上野本館・上野新館・新小岩（_xpost_wide_mode）は、寸法違いの素材も横幅優先（_xpost_widen_img）で合わせる。
-    _wide = _xpost_wide_mode(store)
+    _wide = _xpost_wide_mode(store) or _xpost_preview_only(store)   # 完成画像の表示（_xpost_frame_jpegs）と同じ
     _fit = []
     for _i in diff:
         _rsz = tuple((rec.get("sizes") or {}).get(_i, ()))
@@ -24208,8 +24196,8 @@ def show_auto_page(with_slump: bool = False) -> None:
                         st.code(traceback.format_exc())
             if _slv_dry:
                 _slv_dry_finish(store, _run_tmpdir)
-            if _xpost_add_mode(store) and os.path.isdir(output_dir):
-                # 4店舗：従来の出力はそのまま、確定済みなら 001.jpg〜 を追加
+            if (_xpost_add_mode(store) or _xpost_preview_only(store)) and os.path.isdir(output_dir):
+                # 4店舗・「その他」・結果ポスト用：従来の出力はそのまま、確定済みなら 001.jpg〜 を追加
                 _xpost_finalize_add(store, output_dir, output_dir, uploaded.name, with_slump)
             elif _xpost_on(store) and os.path.isdir(output_dir):
                 _xpost_finalize(store, output_dir, uploaded.name, with_slump)
@@ -26053,8 +26041,9 @@ def show_auto_page(with_slump: bool = False) -> None:
                 st.info(f"ℹ️ {_msg}")
 
         # スロバース用：確定した配置で 001.jpg〜004.jpg を作り、素材は内部へ移す
-        if result.get("ok") and _xpost_add_mode(store) and os.path.isdir(output_dir) and not _slv_dry:
-            # 4店舗：作業フォルダへ 001.jpg〜 を追加 → 従来の公開（.guild_generated.json）で出力フォルダへ
+        if (result.get("ok") and (_xpost_add_mode(store) or _xpost_preview_only(store))
+                and os.path.isdir(output_dir) and not _slv_dry):
+            # 4店舗・「その他」・結果ポスト用：作業フォルダへ 001.jpg〜 を追加 → 従来の公開（.guild_generated.json）で出力フォルダへ
             _xpost_finalize_add(store, output_dir, _out_final_dir or output_dir, uploaded.name, with_slump)
         elif result.get("ok") and _xpost_on(store) and os.path.isdir(output_dir) and not _slv_dry:
             _xpost_finalize(store, output_dir, uploaded.name, with_slump)

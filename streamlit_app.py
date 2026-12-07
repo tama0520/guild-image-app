@@ -11495,9 +11495,34 @@ def _xpost_other_mode(store: str) -> bool:
         return False
 
 
+# 2026-12-07：データ画像生成の「⚡ 結果ポスト用」（page=auto）の通常店舗（STORES）だけにも、同じ
+# 「🧩 X投稿用の画像（最大8枚）」エディター（配置編集・完成画像プレビュー）を追加する。「その他」と同じ
+# **プレビュー専用**：⑦の出力・ZIP・結果テキストは従来どおりで、001.jpg〜 は作らない（_xpost_on は False のまま）。
+# AI文章欄は出さない。スロバース用（page=auto を共用）・スランプ付き・記事用・YG用・「その他」は対象外。
+_XPOST_AUTO_PAGES: "frozenset[str]" = frozenset({"auto"})
+# 結果ポスト用（page=auto）のうち、このエディターを出さない店舗（個別画像を作らず台番一覧だけのため）。
+# page=auto の判定の中だけで外す（この2店舗の他のモードには関係しない）。
+_XPOST_AUTO_EXCLUDE: "frozenset[str]" = frozenset({"モグ玄・新大久保", "モグ玄・上野新館"})
+
+
+def _xpost_auto_mode(store: str) -> bool:
+    """通常店舗の結果ポスト用（プレビュー専用のX投稿エディター）か。店舗とページの両方で判定する。"""
+    try:
+        return (st.session_state.get("page") in _XPOST_AUTO_PAGES
+                and store in STORES and store not in _XPOST_AUTO_EXCLUDE
+                and not _is_sloverse_store(store))
+    except Exception:
+        return False
+
+
+def _xpost_preview_only(store: str) -> bool:
+    """001.jpg〜を出力しないプレビュー専用のエディターか（「その他」＋結果ポスト用の通常店舗）。"""
+    return _xpost_other_mode(store) or _xpost_auto_mode(store)
+
+
 def _xpost_view_on(store: str) -> bool:
-    """🧩 エディターを出す店舗か（_xpost_on ＋「その他」のプレビュー専用）。⑦／⑧の出力の分岐には使わない。"""
-    return _xpost_on(store) or _xpost_other_mode(store)
+    """🧩 エディターを出す店舗か（_xpost_on ＋ プレビュー専用）。⑦／⑧の出力の分岐には使わない。"""
+    return _xpost_on(store) or _xpost_preview_only(store)
 
 
 def _xpost_mode(store: str, with_slump: bool) -> str:
@@ -11609,7 +11634,7 @@ def _xpost_frame_jpegs(store: str, layout: dict, imgs: dict, sizes: dict) -> lis
     import xpost_layout as _xl
     cache = st.session_state.setdefault(f"_xpost_render_{store}", {})
     _sig_all = tuple((i, id(imgs[i])) for i in _xl.placed_ids(layout))
-    _oth = _xpost_other_mode(store)       # 「その他」店舗（プレビュー専用）も白背景・列幅へ拡大
+    _oth = _xpost_preview_only(store)     # 「その他」・結果ポスト用（プレビュー専用）も白背景・列幅へ拡大
     _plain = _xpost_add_mode(store) or _oth   # 4店舗追加分・その他だけ余白の地を白（スロバース用は近未来背景のまま）
     _wide = _xpost_wide_mode(store) or _oth   # 上野本館・上野新館・新小岩・その他だけ：狭い素材を列の幅へ拡大
     _wsz = _xpost_widen_sizes(layout, sizes) if _wide else sizes
@@ -12291,7 +12316,7 @@ def _xpost_editor(store: str, excel_name: str, with_slump: bool, exec_label: str
     _xpost_component()(materials=mats, layout=layout, rev=st.session_state[rev_key], previews=previews,
                        key=_ek, default=None,
                        # 「その他」店舗（プレビュー専用）だけ：部品内の説明を「出力しない」表記へ切り替える
-                       **({"preview_only": True} if _xpost_other_mode(store) else {}))
+                       **({"preview_only": True} if _xpost_preview_only(store) else {}))
 
     _b1, _b2, _b3 = st.columns(3)
     with _b1:
@@ -12318,7 +12343,7 @@ def _xpost_editor(store: str, excel_name: str, with_slump: bool, exec_label: str
     # 実行ステップの番号は、エディター内の実行ボタンと同じ（ページの番号から決まる・無ければ従来の⑧）
     _xn = exec_label or run_label or "⑧"
     _add = _xpost_add_mode(store)
-    _oth = _xpost_other_mode(store)   # 「その他」：プレビュー専用（001.jpg〜は出力しない）
+    _oth = _xpost_preview_only(store)   # 「その他」・結果ポスト用：プレビュー専用（001.jpg〜は出力しない）
     if _oth:
         st.caption(f"ℹ️ この店舗では完成画像プレビューで配置を確認する専用です。{_xn}の出力（個別画像・結果テキスト・ZIP）は"
                    "従来どおりで、001.jpg〜 は出力しません。")
@@ -23189,7 +23214,7 @@ def show_auto_page(with_slump: bool = False) -> None:
             st.session_state[f"_slv_sig_{store}"] = _slv_input_sig(store, uploaded, with_slump)
         _xpost_editor(store, uploaded.name, with_slump, _slv_exec_lbl,
                       run_label=(_CIRCLED_SEC[_sec_state["n"]]
-                                 if (_xpost_add_mode(store) or _xpost_other_mode(store)) else ""))
+                                 if (_xpost_add_mode(store) or _xpost_preview_only(store)) else ""))
     _slv_exec_req = bool(st.session_state.pop(f"_slv_exec_req_{store}", False))
 
     # ── ⑧ 実行ボタン（常に描画・ファイル未選択時は disabled）─────────

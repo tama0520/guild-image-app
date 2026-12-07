@@ -12301,7 +12301,8 @@ def _xpost_editor(store: str, excel_name: str, with_slump: bool, exec_label: str
     # 5枠目（確認専用）：今の配置の完成画像。⑧と同じ結合・同じJPEG設定の画像を表示用に縮小して渡す
     _pv_cache = st.session_state.setdefault(f"_xpost_pvurl_{store}", {})
     previews = []
-    for _n, (_fi, _fr, _g, _data, _q) in enumerate(_xpost_frame_jpegs(store, layout, imgs, sizes), 1):
+    _frames = _xpost_frame_jpegs(store, layout, imgs, sizes)
+    for _n, (_fi, _fr, _g, _data, _q) in enumerate(_frames, 1):
         _pk = hashlib.md5(_data).hexdigest()
         if _pk not in _pv_cache:
             if len(_pv_cache) > 16:
@@ -12345,8 +12346,9 @@ def _xpost_editor(store: str, excel_name: str, with_slump: bool, exec_label: str
     _add = _xpost_add_mode(store)
     _oth = _xpost_preview_only(store)   # 「その他」・結果ポスト用：プレビュー専用（001.jpg〜は出力しない）
     if _oth:
-        st.caption(f"ℹ️ この店舗では完成画像プレビューで配置を確認する専用です。{_xn}の出力（個別画像・結果テキスト・ZIP）は"
-                   "従来どおりで、001.jpg〜 は出力しません。")
+        st.caption("ℹ️ 配置から X投稿用の完成画像を合成し、下の「🖼️ X投稿用の完成画像」と右の完成画像プレビューに表示します"
+                   f"（配置を変えると作り直します）。{_xn}の出力（個別画像・結果テキスト・ZIP）は従来どおりで、"
+                   "完成画像のファイル（001.jpg〜）は保存しません。")
     if _conf_ok and _oth:
         st.success("✅ 配置は確定済みです（完成画像プレビューで確認できます）。")
     elif _used and _oth:
@@ -12391,6 +12393,20 @@ def _xpost_editor(store: str, excel_name: str, with_slump: bool, exec_label: str
             st.warning(f"⚠️ {_pv['name']}：長辺が{_xl.MAX_LONG}pxを超えるため、完成画像全体を{_pv['scale']}%に縮小して"
                        + ("表示します" if _oth else "出力します")
                        + "（50%未満：文字が小さくなります。列を減らすか、別の枚に分けてください）。")
+    # プレビュー専用（「その他」・結果ポスト用）だけ：合成した完成画像そのもの（⑧の 001.jpg〜 と同じ結合・同じJPEG）を
+    # エディターの直下に大きく表示する。ファイルには保存しない。4店舗・スロバース用には出さない（従来どおり）
+    if _oth and _frames:
+        st.markdown(f"#### 🖼️ X投稿用の完成画像（{len(_frames)}枚）")
+        _pv_cols = st.columns(2)
+        for _k, (_fi, _fr, _g, _data, _q) in enumerate(_frames):
+            _s = _xl.frame_summary(_g)
+            _its = [i for _c in _fr["cols"] for i in (_c.get("items") or []) if i in meta]
+            with _pv_cols[_k % 2]:
+                st.image(_data, use_container_width=True,
+                         caption=f"■{_fi + 1}枚目　{_s['width']}×{_s['height']}px（{len(_its)}素材）："
+                                 + "、".join(meta[i]["label"] for i in _its))
+    elif _oth and not _used:
+        st.info("ℹ️ 素材がまだ配置されていません。「🪄 自動配置」を押すか、素材を枠へ置くと完成画像を表示します。")
     # 🤖 AI文章（配置の確定後だけ）→ 編集欄の直下に⑧ボタン。AI欄が無いときはここに⑧ボタン
     if _conf_ok and _is_sloverse_store(store):
         _slv_ai_panel(store, excel_name, with_slump, exec_label)

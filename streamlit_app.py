@@ -9348,8 +9348,8 @@ def generate_report_text(
     _sue_plus_bans: set[int] = set()
     for _sd in (suebangai_data or []):
         _sue_plus_bans |= {int(_p["ban"]) for _p in _sd.get("plus1000", [])}
-    for _jd in (jug_sue_data or []):
-        _sue_plus_bans |= {int(_p["ban"]) for _p in _jd.get("plus1000", [])}
+    for _jsd in (jug_sue_data or []):   # 判定関数 _jd() と同名にしない（入れ子関数の参照が壊れる）
+        _sue_plus_bans |= {int(_p["ban"]) for _p in _jsd.get("plus1000", [])}
 
     def zen_dai_section() -> str:
         # 全台系濃厚は(1/2台)降格の対象外（降格は高配分のみ）

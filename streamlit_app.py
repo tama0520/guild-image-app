@@ -11475,6 +11475,31 @@ def _xpost_on(store: str) -> bool:
     return _is_sloverse_store(store) or _xpost_add_mode(store)
 
 
+# 2026-12-07：「その他」（store_settings/_other_stores.json の店舗）のスランプ付き結果（page=other_slump）だけに、
+# 4店舗と同じ「🧩 X投稿用の画像（最大8枚）」エディター（配置編集・完成画像プレビュー）を追加する。
+# **プレビュー専用**：⑦／⑧の出力・ZIP・結果テキストは従来どおりで、001.jpg〜 は作らない（_xpost_on は False のまま）。
+# AI文章欄は出さない。マルハン大山（YG用と二重所属）は「その他」から開いたとき（src=other）だけ。
+# スロバース用（_sloverse_stores.json の「その他」グループを含む）・YG用経由・既存店舗は対象外。
+_XPOST_OTHER_PAGES: "frozenset[str]" = frozenset({"other_slump"})
+
+
+def _xpost_other_mode(store: str) -> bool:
+    """「その他」店舗のスランプ付き結果（プレビュー専用のX投稿エディター）か。店舗の所属とページの両方で判定する。"""
+    try:
+        if st.session_state.get("page") not in _XPOST_OTHER_PAGES:
+            return False
+        if not _is_other_store(store) or _is_sloverse_store(store):
+            return False
+        return (not _other_store_cfg(store).get("_group")) or _other_slump_from_other(store)
+    except Exception:
+        return False
+
+
+def _xpost_view_on(store: str) -> bool:
+    """🧩 エディターを出す店舗か（_xpost_on ＋「その他」のプレビュー専用）。⑦／⑧の出力の分岐には使わない。"""
+    return _xpost_on(store) or _xpost_other_mode(store)
+
+
 def _xpost_mode(store: str, with_slump: bool) -> str:
     """配置を分けて保存する単位（結果ポスト用／スランプ付き × 通常／📝記入部分のみ）。"""
     _m = "slump" if with_slump else "auto"
@@ -11584,8 +11609,9 @@ def _xpost_frame_jpegs(store: str, layout: dict, imgs: dict, sizes: dict) -> lis
     import xpost_layout as _xl
     cache = st.session_state.setdefault(f"_xpost_render_{store}", {})
     _sig_all = tuple((i, id(imgs[i])) for i in _xl.placed_ids(layout))
-    _plain = _xpost_add_mode(store)       # 4店舗追加分だけ余白の地を白（スロバース用は近未来背景のまま）
-    _wide = _xpost_wide_mode(store)       # 上野本館・上野新館・新小岩だけ：狭い素材を列の幅へ拡大
+    _oth = _xpost_other_mode(store)       # 「その他」店舗（プレビュー専用）も白背景・列幅へ拡大
+    _plain = _xpost_add_mode(store) or _oth   # 4店舗追加分・その他だけ余白の地を白（スロバース用は近未来背景のまま）
+    _wide = _xpost_wide_mode(store) or _oth   # 上野本館・上野新館・新小岩・その他だけ：狭い素材を列の幅へ拡大
     _wsz = _xpost_widen_sizes(layout, sizes) if _wide else sizes
     out = []
     for _fi, _fr in enumerate(layout["frames"]):
@@ -11646,7 +11672,7 @@ def _xpost_off_core(store: str, excel_name: str) -> set:
 def _xpost_off_mark(store: str, excel_name: str, reflected: bool) -> None:
     """⑥の「その他」がどのチェックOFFまで反映して作られたかを記録する（X投稿の店舗だけ）。
     🔍プレビュー生成はOFFを反映しない（reflected=False→空）、🔄その他を更新・📝記入部分のみは今のOFFを反映。"""
-    if _xpost_on(store):
+    if _xpost_view_on(store):
         st.session_state[f"_xpost_offsnap_{store}_{os.path.splitext(excel_name)[0]}"] = (
             sorted(_xpost_off_core(store, excel_name)) if reflected else [])
 
@@ -12290,7 +12316,16 @@ def _xpost_editor(store: str, excel_name: str, with_slump: bool, exec_label: str
     # 実行ステップの番号は、エディター内の実行ボタンと同じ（ページの番号から決まる・無ければ従来の⑧）
     _xn = exec_label or run_label or "⑧"
     _add = _xpost_add_mode(store)
-    if _conf_ok and _add:
+    _oth = _xpost_other_mode(store)   # 「その他」：プレビュー専用（001.jpg〜は出力しない）
+    if _oth:
+        st.caption(f"ℹ️ この店舗では完成画像プレビューで配置を確認する専用です。{_xn}の出力（個別画像・結果テキスト・ZIP）は"
+                   "従来どおりで、001.jpg〜 は出力しません。")
+    if _conf_ok and _oth:
+        st.success("✅ 配置は確定済みです（完成画像プレビューで確認できます）。")
+    elif _used and _oth:
+        st.info("ℹ️ 配置は未確定です（確定しなくても完成画像プレビューは確認でき、"
+                f"{_xn}も従来どおり実行できます）。")
+    elif _conf_ok and _add:
         st.success(f"✅ 配置は確定済みです。{_xn}で従来の画像・結果テキストに加えて、"
                    "001〜008.jpg（使った枚数分）を出力します。")
     elif _conf_ok:
@@ -12305,15 +12340,20 @@ def _xpost_editor(store: str, excel_name: str, with_slump: bool, exec_label: str
     if _off_chg:
         st.warning(f"⚠️ ⑥でチェックを変えた画像があります（まだ「🔄 その他を更新」を押していません）："
                    + "、".join(_xl.bare(f)[:-4] for f in _off_chg)
-                   + f"。チェックを外した画像の台は{_xn}で「その他の優秀台ピックアップ」へ移るため、その他の画像の大きさが"
-                   f"変わり、X投稿用画像が作られません。⑥の「🔄 その他を更新」を押してから配置を確定してください。")
+                   + (f"。チェックを外した画像の台は{_xn}で「その他の優秀台ピックアップ」へ移るため、その他の画像の内容が"
+                      "変わり、完成画像プレビューと違うものになります。⑥の「🔄 その他を更新」を押してから配置を確認してください。"
+                      if _oth else
+                      f"。チェックを外した画像の台は{_xn}で「その他の優秀台ピックアップ」へ移るため、その他の画像の大きさが"
+                      f"変わり、X投稿用画像が作られません。⑥の「🔄 その他を更新」を押してから配置を確定してください。"))
     _both = [i for i in _used if i.endswith("_side.jpg") and (i[:-9] + ".jpg") in _used]
     if _both:
         st.warning("⚠️ 同じ内容の表と横版（_side）を両方配置しています（内容が重複します）："
                    + "、".join(i[:-9] for i in _both))
     _un = _xpost_unplaced_warn(order, imgs, layout)
     if _un and _used:
-        st.warning((f"⚠️ 未配置の素材があります（X投稿用画像には入りません・個別画像は従来どおり出力します）："
+        st.warning(("⚠️ 未配置の素材があります（完成画像プレビューには入りません・個別画像は従来どおり出力します）："
+                    if _oth else
+                    f"⚠️ 未配置の素材があります（X投稿用画像には入りません・個別画像は従来どおり出力します）："
                     if _add else f"⚠️ 未配置の素材があります（{_xn}では出力されません）：")
                    + "、".join(meta[i]["label"] for i in _un))
 
@@ -12321,8 +12361,9 @@ def _xpost_editor(store: str, excel_name: str, with_slump: bool, exec_label: str
     # 50%未満まで縮小される（文字が小さくなる）ときだけ注意を出す（プレビューと同じ計算結果を使う）
     for _pv in previews:
         if _pv["scale"] < _xl.WARN_SCALE * 100:
-            st.warning(f"⚠️ {_pv['name']}：長辺が{_xl.MAX_LONG}pxを超えるため、完成画像全体を{_pv['scale']}%に縮小して出力します"
-                       "（50%未満：文字が小さくなります。列を減らすか、別の枚に分けてください）。")
+            st.warning(f"⚠️ {_pv['name']}：長辺が{_xl.MAX_LONG}pxを超えるため、完成画像全体を{_pv['scale']}%に縮小して"
+                       + ("表示します" if _oth else "出力します")
+                       + "（50%未満：文字が小さくなります。列を減らすか、別の枚に分けてください）。")
     # 🤖 AI文章（配置の確定後だけ）→ 編集欄の直下に⑧ボタン。AI欄が無いときはここに⑧ボタン
     if _conf_ok and _is_sloverse_store(store):
         _slv_ai_panel(store, excel_name, with_slump, exec_label)
@@ -21365,7 +21406,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                         f"{_make_safe_fn(item['name'])}.jpg": item["name"]
                         for item in _prev_result.get("zen_dai_list", [])
                     }
-                    if _xpost_on(store):
+                    if _xpost_view_on(store):
                         # X投稿用の素材一覧の並び順に使う（全台系＝all_avg_diff・高配分＝_high_avg_of・
                         # ②個別画像の全台系＝⑥の全台系の並びと同じ平均差枚）
                         _xpost_kz = dict(locals().get("_xpost_kz_avg") or {})
@@ -23141,11 +23182,12 @@ def show_auto_page(with_slump: bool = False) -> None:
     # ⑧の実行ボタンはエディターの中（🤖 AI文章の編集欄の直下）に1つだけ出し、下の共通ボタンは出さない
     _slv_inline_run = uploaded is not None and _xpost_on(store) and _is_sloverse_store(store)
     _slv_exec_lbl = _sec_num() if _slv_inline_run else ""   # 実行ステップの番号（ボタン・確定メッセージ・警告で共通）
-    if uploaded is not None and _xpost_on(store):
+    if uploaded is not None and _xpost_view_on(store):
         if _is_sloverse_store(store):
             st.session_state[f"_slv_sig_{store}"] = _slv_input_sig(store, uploaded, with_slump)
         _xpost_editor(store, uploaded.name, with_slump, _slv_exec_lbl,
-                      run_label=(_CIRCLED_SEC[_sec_state["n"]] if _xpost_add_mode(store) else ""))
+                      run_label=(_CIRCLED_SEC[_sec_state["n"]]
+                                 if (_xpost_add_mode(store) or _xpost_other_mode(store)) else ""))
     _slv_exec_req = bool(st.session_state.pop(f"_slv_exec_req_{store}", False))
 
     # ── ⑧ 実行ボタン（常に描画・ファイル未選択時は disabled）─────────

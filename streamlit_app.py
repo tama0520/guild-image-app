@@ -12358,7 +12358,7 @@ def _xpost_editor(store: str, excel_name: str, with_slump: bool, exec_label: str
     _oth = _xpost_preview_only(store)   # 「その他」・結果ポスト用（確定済みなら⑦／⑧で 001.jpg〜 を追加出力）
     if _oth:
         st.caption(f"ℹ️ 確定した配置から X投稿用の完成画像を生成し、{_xn}実行時に 00_X投稿_001.jpg〜 として出力フォルダ（ZIPにも）へ保存します"
-                   "（下の「🖼️ X投稿用の完成画像」と右の完成画像プレビューで確認できます）。")
+                   "（右の完成画像プレビューで確認できます）。")
     if _conf_ok and (_add or _oth):
         st.success(f"✅ 配置は確定済みです。{_xn}で従来の画像・結果テキストに加えて、"
                    + ("00_X投稿_001〜008.jpg" if _oth else "001〜008.jpg") + "（使った枚数分）を出力します。")
@@ -12394,20 +12394,8 @@ def _xpost_editor(store: str, excel_name: str, with_slump: bool, exec_label: str
             st.warning(f"⚠️ {_pv['name']}：長辺が{_xl.MAX_LONG}pxを超えるため、完成画像全体を{_pv['scale']}%に縮小して"
                        + "出力します"
                        + "（50%未満：文字が小さくなります。列を減らすか、別の枚に分けてください）。")
-    # 「その他」・結果ポスト用だけ：合成した完成画像そのもの（⑦／⑧の 001.jpg〜 と同じ結合・同じJPEG）を
-    # エディターの直下に大きく表示する（ファイルへの保存は⑦／⑧の _xpost_finalize_add）。4店舗・スロバース用には出さない
-    if _oth and _frames:
-        st.markdown(f"#### 🖼️ X投稿用の完成画像（{len(_frames)}枚）")
-        _pv_cols = st.columns(2)
-        for _k, (_fi, _fr, _g, _data, _q) in enumerate(_frames):
-            _s = _xl.frame_summary(_g)
-            _its = [i for _c in _fr["cols"] for i in (_c.get("items") or []) if i in meta]
-            with _pv_cols[_k % 2]:
-                st.image(_data, use_container_width=True,
-                         caption=f"■{_fi + 1}枚目　{_s['width']}×{_s['height']}px（{len(_its)}素材）："
-                                 + "、".join(meta[i]["label"] for i in _its))
-    elif _oth and not _used:
-        st.info("ℹ️ 素材がまだ配置されていません。「🪄 自動配置」を押すか、素材を枠へ置くと完成画像を表示します。")
+    # 2026-12-07：エディター直下の「🖼️ X投稿用の完成画像（N枚）」一覧（c23c295）は廃止。
+    # 完成画像は右側の完成画像プレビューで確認する（⑦／⑧の 00_X投稿_NNN.jpg 出力は _xpost_finalize_add のまま）
     # 🤖 AI文章（配置の確定後だけ）→ 編集欄の直下に⑧ボタン。AI欄が無いときはここに⑧ボタン
     if _conf_ok and _is_sloverse_store(store):
         _slv_ai_panel(store, excel_name, with_slump, exec_label)

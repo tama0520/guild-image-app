@@ -5365,7 +5365,7 @@ def _store_list_yomi_notice(stores: list) -> None:
 
 
 def show_other_store_page() -> None:
-    """画面: 「その他」配下の店舗選択（検索 ＋ セレクトボックス）。
+    """画面: 「その他」配下の店舗選択（店舗ボタン。検索欄・セレクトボックスは 2026-12-08 に非表示）。
 
     店舗が増えても TOP のボタンを増やさずに済む構成。対象店舗は
     store_settings/_other_stores.json だけで管理する。"""
@@ -5376,7 +5376,7 @@ def show_other_store_page() -> None:
     if not _others:
         st.warning("`store_settings/_other_stores.json` に店舗が登録されていません。")
     else:
-        # 並び：日本語（五十音）→ アルファベット（A〜Z）。ボタン・検索・selectbox とも同じ順（_store_list_sorted）。
+        # 並び：日本語（五十音）→ アルファベット（A〜Z）（_store_list_sorted）。
         _names = _store_list_sorted(list(_others.keys()))
         _store_list_yomi_notice(_names)
         # 店舗ボタン（YG用と同じ4列・押すとその店舗のスランプ付き結果へ）。
@@ -5391,21 +5391,10 @@ def show_other_store_page() -> None:
                     _navigate("other_slump", store=_nm,
                               src=("other" if _is_yg_store(_nm) else None))
         st.markdown("---")
-        _q = st.text_input("店舗を検索", key="other_store_query",
-                           placeholder="店舗名の一部を入力（例: 飯田橋）")
-        _qn = _normalize_key(_q) if _q else ""
-        _cands = [_nm for _nm in _names if not _qn or _qn in _normalize_key(_nm)]
-        if not _cands:
-            st.info("該当する店舗がありません。検索条件を変えてください。")
-            _cands = _names
-        # ★selectbox に固定 key を付けない。固定 key を付けると、検索で options を
-        #   絞り込んでも直前の選択値が widget 状態として残り、候補外の店舗が
-        #   選ばれたまま表示される（実機で確認）。key なしなら options が変わった
-        #   時点で widget が作り直され、先頭候補が選ばれる。ユーザーが選び直した
-        #   値は options が同じ間は保持されるので、ボタン押下の rerun でも失われない。
-        _sel = st.selectbox(f"店舗を選択（{len(_cands)} / {len(_names)} 件）", _cands,
-                            format_func=lambda _k: _other_display_name(_k) or _k)
-        st.markdown("")
+        # 「店舗を検索」欄と店舗 selectbox は表示しない（2026-12-08・店舗ボタンだけで選ぶ）。
+        # 「📊 スランプ付き結果」は選択中の店舗（selected_store＝ボタンが primary の店舗）へ進む。
+        # 選択中の店舗がこの一覧に無いときは先頭の店舗（旧 selectbox の初期値と同じ）。
+        _sel = _cur if _cur in _names else _names[0]
         if st.button("📊 スランプ付き結果", key="other_slump_btn",
                      type="primary", use_container_width=True):
             _navigate("other_slump", store=_sel,

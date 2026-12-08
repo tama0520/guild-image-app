@@ -5289,6 +5289,81 @@ def show_store_page() -> None:
                     _store_menu_go(_t)
 
 
+# データ画像生成の店舗選択（「その他」・「YG用」・「スロバース用」の「その他」グループの3か所だけ）の並び順。
+# ① 日本語表記の店舗：読み仮名の五十音順
+# ② 読み仮名が未登録の日本語表記の店舗（漢字を含み読みが無いもの）：登録順のまま日本語の末尾・画面に案内
+# ③ アルファベット表記の店舗（表示名の先頭が英字）：A〜Z（大文字小文字は区別しない）
+# 表示のたびに設定ファイルから並べ直すので、店舗を設定JSONへ足すだけで正しい位置に出る（手作業の並べ替えは不要）。
+# 読み仮名は masters/store_list_yomi.json（この3か所専用。機種名変換の name_conv_store_yomi.json とは別）。
+# 五十音キー・区分の判定は機種名変換と同じ関数（_nc_kana_key / _nc_store_sort_key）を使う（純粋関数で副作用なし）。
+# 上記3か所以外（トップ・スロバースのマルハン／楽園／エスパス・機種名変換など）には使わない。
+_STORE_LIST_YOMI_PATH = os.path.join(BASE_DIR, "masters", "store_list_yomi.json")
+
+
+def _store_list_yomi_map() -> dict:
+    """masters/store_list_yomi.json の読み仮名（読み取り専用・失敗時は空 dict）。
+    表示のたびに読むので、ファイルを直せば再起動なしで並びに反映される。"""
+    try:
+        with open(_STORE_LIST_YOMI_PATH, encoding="utf-8") as _f:
+            _m = (json.load(_f) or {}).get("yomi", {})
+        if not isinstance(_m, dict):
+            return {}
+        return {str(_k): str(_v) for _k, _v in _m.items() if str(_v).strip()}
+    except Exception:
+        return {}
+
+
+def _store_list_label(store: str) -> str:
+    """並び替え・重複判定に使う表示名（ボタンに出す名前と同じ）。"""
+    return _other_display_name(store) or store
+
+
+def _store_list_dedup(stores: list) -> list:
+    """同じリストの中で同じ店舗が2回出ないようにする（設定JSON・内部キーは統合も削除もしない）。
+    同一とみなすのは 表示名・Pision hall_id・設定内容（`_` で始まる内部の印を除く）がすべて同じときだけ。
+    同名でも hall_id か設定が違えば別店舗として両方出す。残すのは登録順で先のもの。"""
+    _seen: set = set()
+    _out: list = []
+    for _s in stores:
+        _cfg = {_k: _v for _k, _v in (_other_store_cfg(_s) or {}).items()
+                if not str(_k).startswith("_") and _k != "display_name"}
+        _sig = (_store_list_label(_s), _other_hall_id(_s) or "",
+                json.dumps(_cfg, ensure_ascii=False, sort_keys=True, default=str))
+        if _sig in _seen:
+            continue
+        _seen.add(_sig)
+        _out.append(_s)
+    return _out
+
+
+def _store_list_sorted(stores: list) -> list:
+    """3か所の店舗選択の表示順（内部キーのリスト）。重複を除いてから
+    日本語（五十音）→ 読み未登録の日本語（登録順）→ アルファベット（A〜Z）に並べる。"""
+    _ym = _store_list_yomi_map()
+    _base = _store_list_dedup(list(stores))
+
+    def _order(_item: tuple) -> tuple:
+        _i, _s = _item
+        _g, _k = _nc_store_sort_key(_store_list_label(_s), _ym)
+        return (_g, _k, _i)
+    return [_s for _, _s in sorted(enumerate(_base), key=_order)]
+
+
+def _store_list_yomi_missing(stores: list) -> list:
+    """読み仮名が未登録で五十音順に並べられない日本語表記の店舗（表示名）。"""
+    _ym = _store_list_yomi_map()
+    return [_store_list_label(_s) for _s in stores
+            if _nc_store_sort_key(_store_list_label(_s), _ym)[0] == 1]
+
+
+def _store_list_yomi_notice(stores: list) -> None:
+    """読み未登録の店舗があるときだけ案内を出す（無ければ何も出さない）。"""
+    _miss = _store_list_yomi_missing(stores)
+    if _miss:
+        st.caption("ℹ️ 読み仮名が未登録のため五十音順に並べられない店舗：" + "、".join(_miss)
+                   + "（masters/store_list_yomi.json に登録すると五十音順の位置へ移ります）")
+
+
 def show_other_store_page() -> None:
     """画面: 「その他」配下の店舗選択（検索 ＋ セレクトボックス）。
 
@@ -5301,7 +5376,9 @@ def show_other_store_page() -> None:
     if not _others:
         st.warning("`store_settings/_other_stores.json` に店舗が登録されていません。")
     else:
-        _names = list(_others.keys())
+        # 並び：日本語（五十音）→ アルファベット（A〜Z）。ボタン・検索・selectbox とも同じ順（_store_list_sorted）。
+        _names = _store_list_sorted(list(_others.keys()))
+        _store_list_yomi_notice(_names)
         # 店舗ボタン（YG用と同じ4列・押すとその店舗のスランプ付き結果へ）。
         # 最後に開いた店舗（selected_store）だけ primary で選択中が分かるようにする。
         _cur = st.session_state.get("selected_store", "")
@@ -5370,8 +5447,11 @@ def show_yg_store_page() -> None:
     if not _ygs:
         st.warning("`store_settings/_yg_stores.json` に店舗が登録されていません。")
     else:
+        # 並び：日本語（五十音）→ アルファベット（A〜Z）（_store_list_sorted）
+        _yg_names = _store_list_sorted(list(_ygs.keys()))
+        _store_list_yomi_notice(_yg_names)
         _cols = st.columns(4)
-        for _i, _nm in enumerate(_ygs.keys()):
+        for _i, _nm in enumerate(_yg_names):
             with _cols[_i % len(_cols)]:
                 if st.button(_other_display_name(_nm) or _nm, key=f"yg_store_{_nm}",
                              use_container_width=True):
@@ -5413,6 +5493,9 @@ def show_sloverse_store_page() -> None:
         _by: dict = {_g: [] for _g in _SLOVERSE_STORE_GROUPS}
         for _nm in _slvs.keys():
             _by[_sloverse_store_group(_nm)].append(_nm)
+        # 「その他」グループだけ 日本語（五十音）→ アルファベット（A〜Z）に並べる（_store_list_sorted）。
+        # マルハン・楽園・エスパスは従来どおり登録順のまま（グループの表示順・分け方も不変）。
+        _by["その他"] = _store_list_sorted(_by["その他"])
         _cur = st.session_state.get("_slv_group")
         if _cur not in _by:
             _cur = None
@@ -5429,6 +5512,8 @@ def show_sloverse_store_page() -> None:
                             st.rerun()
         else:
             st.markdown(f"#### {_cur}（{len(_by[_cur])}店舗）")
+            if _cur == "その他":
+                _store_list_yomi_notice(_by[_cur])
             _cols = st.columns(4)
             for _i, _nm in enumerate(_by[_cur]):
                 with _cols[_i % len(_cols)]:

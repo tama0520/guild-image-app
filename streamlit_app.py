@@ -34538,8 +34538,23 @@ def show_weekly_result_text_page() -> None:
 
 
 # 機種名変換「🔍 pisionチェック」の店舗一覧（表示だけを整理する。内部キー・設定ファイル・取得処理は変えない）。
-# 系列は表示名に含まれる文字で分け、エスパス → マルハン → 楽園 → その他 の順に並べる（系列内は従来の登録順）。
-_NC_STORE_SERIES: "tuple[str, ...]" = ("エスパス", "マルハン", "楽園")
+# この画面専用。他ページの店舗一覧には使わない。
+# 並び：① 固定エリア（エスパス秋葉原より上の既存12店舗・この順で固定）
+#       ② エスパス秋葉原を含むそれ以降の日本語表記の店舗（読み仮名の五十音順）
+#       ③ 読み仮名が未登録の日本語表記の店舗（登録順のまま・画面に案内を出す）
+#       ④ アルファベット表記の店舗（表示名の先頭が英字。A〜Z・大文字小文字は区別しない）
+# 店舗が増えても設定ファイルから毎回この規則で並べ直す（手作業の並べ替えは不要）。
+_NC_FIXED_STORES: "tuple[str, ...]" = (
+    "新宿歌舞伎町", "西武新宿", "新大久保", "高田馬場", "上野本館", "上野新館",
+    "渋谷新館", "赤坂見附", "新小岩", "溝の口本館", "溝の口新館", "稲毛")
+# 読み仮名（表示名 → ひらがな。英字・数字はそのまま）。漢字を含む店舗を足したら1行追加する。
+_NC_STORE_YOMI_PATH = os.path.join(BASE_DIR, "masters", "name_conv_store_yomi.json")
+_NC_KANA_VOWELS: "dict[str, str]" = {
+    _c: _v for _v, _cs in (
+        ("あ", "あかさたなはまやらわぁゃゎ"), ("い", "いきしちにひみりゐぃ"),
+        ("う", "うくすつぬふむゆるぅっゅゔ"), ("え", "えけせてねへめれゑぇ"),
+        ("お", "おこそとのほもよろをぉょ")) for _c in _cs}
+_NC_KANA_SMALL = str.maketrans("ぁぃぅぇぉっゃゅょゎゕゖ", "あいうえおつやゆよわかけ")
 
 
 def _nc_store_label(store: str) -> str:
@@ -34550,27 +34565,110 @@ def _nc_store_label(store: str) -> str:
     return _other_display_name(store) or store
 
 
+def _nc_store_yomi_map() -> dict:
+    """masters/name_conv_store_yomi.json の読み仮名（読み取り専用・失敗時は空 dict）。
+    表示のたびに読むので、ファイルを直せば再起動なしで並びに反映される。"""
+    try:
+        with open(_NC_STORE_YOMI_PATH, encoding="utf-8") as _f:
+            _m = (json.load(_f) or {}).get("yomi", {})
+        if not isinstance(_m, dict):
+            return {}
+        return {str(_k): str(_v) for _k, _v in _m.items() if str(_v).strip()}
+    except Exception:
+        return {}
+
+
+def _nc_has_kanji(text: str) -> bool:
+    """漢字（々・〆を含む）が入っているか。入っていれば読み仮名の登録が要る。"""
+    return any(0x3400 <= ord(_c) <= 0x9FFF or 0xF900 <= ord(_c) <= 0xFAFF or _c in "々〆"
+               for _c in text)
+
+
+def _nc_kana_key(text: str) -> "tuple[str, str]":
+    """五十音順の比較キー。(清音・大きい字にそろえた並び, 元の読み)。
+    カタカナはひらがなへ、長音「ー」は直前の母音へ、英字は小文字へ。記号・空白は無視する。"""
+    import unicodedata as _ud
+    _out: list = []
+    for _ch in _ud.normalize("NFKC", text):
+        _o = ord(_ch)
+        if 0x30A1 <= _o <= 0x30F6:
+            _ch = chr(_o - 0x60)
+        if _ch == "ー":
+            _prev = _ud.normalize("NFD", _out[-1])[0] if _out else ""
+            _ch = _NC_KANA_VOWELS.get(_prev, "")
+            if not _ch:
+                continue
+        if _ch.isalnum():
+            _out.append(_ch.casefold())
+    _full = "".join(_out)
+    _base = "".join(_c for _c in _ud.normalize("NFD", _full) if _c not in "\u3099\u309a")
+    return (_ud.normalize("NFC", _base).translate(_NC_KANA_SMALL), _full)
+
+
+def _nc_store_sort_key(label: str, yomi_map: dict) -> "tuple[int, tuple[str, str]]":
+    """(区分, 五十音キー)。区分 0=日本語（読みあり）／1=日本語（読み未登録）／2=アルファベット。
+    読みは登録値を優先し、漢字を含まない表示名は表示名そのものを読みとして使う。"""
+    import unicodedata as _ud
+    _nm = _ud.normalize("NFKC", label).strip()
+    _y = yomi_map.get(label)
+    if _nm[:1].isascii() and _nm[:1].isalpha():
+        return (2, _nc_kana_key(_y or label))
+    if _y is None and not _nc_has_kanji(_nm):
+        _y = label
+    if _y is None:
+        return (1, ("", ""))
+    return (0, _nc_kana_key(_y))
+
+
 def _nc_store_options() -> list:
     """機種名変換の店舗選択肢（内部キーのリスト）。
-    スロバース用の店舗が、一覧にある通常の店舗（既存・その他・YG）と同じ店舗
-    （表示名が同じ、または Pision hall_id が同じ）を指すときは、表示からだけ外して通常側を残す。
-    設定ファイル・内部キーは統合しない。"""
+    ・重複：同じ店舗（Pision hall_id が同じ、またはスロバース等の「エスパス〇〇」が既存店舗と同名）は
+      1件だけ出す。残すのは 既存店舗 → スロバース以外 → 内部キー＝表示名（（その他）等の付記なし）→ 登録順 の優先。
+      hall_id が違えば同名でも別店舗として両方出す。設定ファイル・内部キーは統合も削除もしない。
+    ・並び：_NC_FIXED_STORES（固定）→ 日本語の五十音順 → 読み未登録の日本語 → アルファベット A〜Z。"""
     _base = [_s for _s in STORES if _s not in _STORE_DATA_ALIAS] + [
         _s for _s in _load_other_stores().keys() if _s not in STORES]
-    _regular = [_s for _s in _base if not _is_sloverse_store(_s)]
-    _names = {_nc_store_label(_s) for _s in _regular}
-    _halls = {_other_hall_id(_s) for _s in _regular if _is_other_store(_s)} - {None}
-    _opts = [_s for _s in _base
-             if not (_is_sloverse_store(_s)
-                     and (_nc_store_label(_s) in _names or _other_hall_id(_s) in _halls))]
 
-    def _series(_s: str) -> int:
-        _nm = _nc_store_label(_s)
-        for _i, _g in enumerate(_NC_STORE_SERIES):
-            if _g in _nm:
-                return _i
-        return len(_NC_STORE_SERIES)
-    return sorted(_opts, key=_series)
+    def _prio(_item: tuple) -> tuple:
+        _i, _s = _item
+        if _s in STORES:
+            return (0, 0, 0, _i)
+        return (1, 1 if _is_sloverse_store(_s) else 0,
+                0 if _s == _nc_store_label(_s) else 1, _i)
+
+    _keep: set = set()
+    _labels: set = set()
+    _halls: set = set()
+    for _i, _s in sorted(enumerate(_base), key=_prio):
+        _lb = _nc_store_label(_s)
+        if _s in STORES:
+            _labels.add(_lb)
+            _keep.add(_s)
+            continue
+        _h = _other_hall_id(_s)
+        if _lb in _labels or (_h and _h in _halls):
+            continue
+        if _h:
+            _halls.add(_h)
+        _keep.add(_s)
+
+    _fixed = [_s for _s in _NC_FIXED_STORES if _s in _keep]
+    _rest = [_s for _s in _base if _s in _keep and _s not in _fixed]
+    _ym = _nc_store_yomi_map()
+
+    def _order(_item: tuple) -> tuple:
+        _i, _s = _item
+        _g, _k = _nc_store_sort_key(_nc_store_label(_s), _ym)
+        return (_g, _k, _i)
+    return _fixed + [_s for _, _s in sorted(enumerate(_rest), key=_order)]
+
+
+def _nc_store_yomi_missing(opts: list) -> list:
+    """読み仮名が未登録で五十音順に並べられない日本語表記の店舗（表示名）。"""
+    _ym = _nc_store_yomi_map()
+    return [_nc_store_label(_s) for _s in opts
+            if _s not in _NC_FIXED_STORES
+            and _nc_store_sort_key(_nc_store_label(_s), _ym)[0] == 1]
 
 
 def show_name_conversion_page() -> None:
@@ -34785,7 +34883,7 @@ def show_name_conversion_page() -> None:
             _nc_col1, _nc_col2 = st.columns(2)
             with _nc_col1:
                 # 店舗一覧は _nc_store_options()（既存・その他・YG・スロバースを設定から動的に読み、
-                # 同じ店舗の重複を表示から外して エスパス → マルハン → 楽園 → その他 の順）。
+                # 同じ店舗の重複を1件にして、固定12店舗 → 五十音順 → A〜Z の順）。
                 # 選択値は内部キーのまま。表示だけ _nc_store_label()（既存店舗は「エスパス」付き）。
                 _nc_opts = _nc_store_options()
                 if st.session_state.get("nc_pision_store") not in _nc_opts:
@@ -34793,6 +34891,12 @@ def show_name_conversion_page() -> None:
                 _nc_store = st.selectbox(
                     "店舗を選択", _nc_opts, key="nc_pision_store",
                     format_func=_nc_store_label)
+                _nc_unread = _nc_store_yomi_missing(_nc_opts)
+                if _nc_unread:
+                    st.caption(
+                        "ℹ️ 読み仮名が未登録のため日本語の店舗の最後に表示："
+                        + "、".join(_nc_unread)
+                        + "（masters/name_conv_store_yomi.json に登録すると五十音順の位置へ移ります）")
             with _nc_col2:
                 _nc_mode = st.radio(
                     "データ種別",

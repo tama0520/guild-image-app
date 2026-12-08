@@ -218,4 +218,4 @@ Excel 1ファイルから3ステップで全画像を生成する：
 | [`docs/specs/article_shibuya_page.md`](docs/specs/article_shibuya_page.md) | 渋谷新館の記事用ページ・⑤オススメ・⑥ランキング／全台データ・パネル・液晶 |
 | [`docs/specs/article_shibuya_wp_comment.md`](docs/specs/article_shibuya_wp_comment.md) | 渋谷新館のWordPress下書き・本文構成・ななこ/ギルドX・投稿者・記事コメント |
 | [`docs/specs/article_kabukicho.md`](docs/specs/article_kabukicho.md) | 新宿歌舞伎町の記事用ページ・画像・WordPress・記事コメント・ポスター |
-| [`docs/specs/other_yg.md`](docs/specs/other_yg.md) | その他配下（プレサス飯田橋・BEAM新井薬師・ラ・カータ鶴ヶ島）・YG用店舗・YG一覧・YG画像デザイン |
+| [`docs/specs/other_yg.md`](docs/specs/other_yg.md) | その他配下（プレサス飯田橋・BEAM新井薬師・ラ・カータ鶴ヶ島）・YG用店舗・YG一覧・YG画像デザイン・店舗選択の並び（その他／YG用／スロバース用「その他」は日本語＝五十音順→英字＝A〜Zで自動整列・読みは masters/store_list_yomi.json） |

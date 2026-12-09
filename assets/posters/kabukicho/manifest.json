@@ -50,10 +50,10 @@
   },
   "29日": {
     "file": "day29.jpg",
-    "media_id": 34,
-    "source_name": "29日.jpg",
-    "sha256": "bb8843497fd81a5e8a1e97a449426bcb9311db6f794ab3f091c92f80e80cc177",
-    "synced_at": "2026-09-24"
+    "media_id": 3982,
+    "source_name": "29日2.jpg",
+    "sha256": "72d1f0afe4ffa1737cd68f3f6e56cf1b5f18b01b5ec9bbdc9086bc215c8d5a15",
+    "synced_at": "2026-12-09"
   },
   "4のつく日": {
     "file": "tsuku4.jpg",
@@ -85,10 +85,10 @@
   },
   "8のつく日": {
     "file": "tsuku8.jpg",
-    "media_id": 28,
-    "source_name": "8のつく日.jpg",
-    "sha256": "c28258f92c6dd988cfcf08df6dda0dff3809d97178509845013c0f4228d6de82",
-    "synced_at": "2026-09-24"
+    "media_id": 3981,
+    "source_name": "8のつく日2.jpg",
+    "sha256": "923e8fcf1d80db566227420031f5802044a6a97a1f011224971e28844d46c4cc",
+    "synced_at": "2026-12-09"
   },
   "0のつく日": {
     "file": "tsuku0.jpg",

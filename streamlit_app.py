@@ -24814,6 +24814,14 @@ def show_auto_page(with_slump: bool = False) -> None:
                             _slv_excl_e |= {int(b) for b in _df_res["台番"]
                                             if str(int(b))[-len(_st_s):] == _st_s}
 
+                # D5：ジャグラー機種の高配分・全台系OFFを戻すとき、🔄と同じく「チェック中の並び画像の台」と
+                # 「末尾番号に該当する台」を除く（_jug_ov_move_on の店舗は従来どおり _jov_excl_e）。
+                _jug_rs_excl_e: set[int] = set(_tail_excl_e)
+                if _df_res is not None:
+                    for _np_j, _nbl_j in (_narabi_ban_map_ex or {}).items():
+                        if _pv_is_on(store, uploaded.name, _np_j):
+                            _jug_rs_excl_e |= {int(_b) for _b in (_nbl_j or [])}
+
                 def _jov_drop_e(_gdf: pd.DataFrame) -> pd.DataFrame:
                     if not _jov_excl_e or _gdf.empty:
                         return _gdf
@@ -24836,9 +24844,22 @@ def show_auto_page(with_slump: bool = False) -> None:
                             _m_rows = _df_res[_df_res["機種名"] == _m]
                             if not _m_rows.empty:
                                 _m_diff = _diff_res.loc[_m_rows.index]
-                                _m_mask = _jd(_m_diff) >= 1000
-                                _m_good = _m_rows[_m_mask.values].copy().reset_index(drop=True)
-                                _m_good_diff = _m_diff[_m_mask].reset_index(drop=True)
+                                if _m in _ex_jug_series_set and not _jug_ov_move_on(store):
+                                    # D5：🔄その他を更新と同じジャグラー条件で選び、並び・末尾の台を除く
+                                    _m_good, _m_good_diff = _jug_resort_pick(store, _m_rows, _m_diff)
+                                    if not _m_good.empty and _jug_rs_excl_e:
+                                        _jrk = ~_m_good["台番"].apply(int).isin(_jug_rs_excl_e)
+                                        _m_good = _m_good[_jrk.values].copy().reset_index(drop=True)
+                                        _m_good_diff = _m_good_diff[_jrk.values].reset_index(drop=True)
+                                    if not _m_good.empty and with_slump and store == "秋葉原":
+                                        # 秋葉原スランプ付き：🔄と同じく +1,000枚以上だけその他へ
+                                        _j1k_k = (_jd(_m_good_diff) >= 1000).values
+                                        _m_good = _m_good[_j1k_k].copy().reset_index(drop=True)
+                                        _m_good_diff = _m_good_diff[_j1k_k].reset_index(drop=True)
+                                else:
+                                    _m_mask = _jd(_m_diff) >= 1000
+                                    _m_good = _m_rows[_m_mask.values].copy().reset_index(drop=True)
+                                    _m_good_diff = _m_diff[_m_mask].reset_index(drop=True)
                                 if not _m_good.empty and _m in _ex_jug_series_set:
                                     _m_good = _jov_drop_e(_m_good)
                                 if not _m_good.empty and _slv_excl_e and _m not in _ex_jug_series_set:
@@ -24863,6 +24884,12 @@ def show_auto_page(with_slump: bool = False) -> None:
                                 _mz_good_diff = _mz_diff[_mz_mask].reset_index(drop=True)
                                 if not _mz_good.empty and _mz in _ex_jug_series_set:
                                     _mz_good = _jov_drop_e(_mz_good)
+                                if (not _mz_good.empty and _mz in _ex_jug_series_set
+                                        and not _jug_ov_move_on(store) and _jug_rs_excl_e):
+                                    # D5：🔄と同じく並び（チェック中）・末尾の台は除く
+                                    _jzk = ~_mz_good["台番"].apply(int).isin(_jug_rs_excl_e)
+                                    _mz_good = _mz_good[_jzk.values].copy().reset_index(drop=True)
+                                    _mz_good_diff = _mz_good_diff[_jzk.values].reset_index(drop=True)
                                 if not _mz_good.empty and _slv_excl_e and _mz not in _ex_jug_series_set:
                                     # スロバース用：🔄その他を更新と同じく並び（チェック中）・末尾の台は除く
                                     _slv_k = ~_mz_good["台番"].apply(int).isin(_slv_excl_e)
@@ -24949,18 +24976,32 @@ def show_auto_page(with_slump: bool = False) -> None:
                                 _myrows_ex = _df_res[_df_res["機種名"] == _km_y_ex]
                                 if not _myrows_ex.empty:
                                     _mydiff_ex = _diff_res.loc[_myrows_ex.index]
-                                    _mymask_ex = _jd(_mydiff_ex) >= 1000
+                                    if _km_y_ex in _ex_jug_series_set and jug_extra_auto != "なし":
+                                        # D5：🔄と同じく「ジャグラーシリーズ優秀台」の現在の設定で戻す台を選ぶ
+                                        _myj_ex = _manual_juggler_auto_extract(
+                                            _myrows_ex.reset_index(drop=True),
+                                            _mydiff_ex.reset_index(drop=True),
+                                            jug_extra_auto, get_store_config(store), set())
+                                        _myj_bans_ex = ({int(str(b).split(".")[0]) for b in _myj_ex["台番"].dropna()}
+                                                        if _myj_ex is not None and not _myj_ex.empty else set())
+                                        _mymask_ex = _myrows_ex["台番"].apply(
+                                            lambda b: int(str(b).split(".")[0]) in _myj_bans_ex)
+                                    else:
+                                        _mymask_ex = _jd(_mydiff_ex) >= 1000
                                     _mygood_ex = _myrows_ex[_mymask_ex.values].copy().reset_index(drop=True)
-                                    _mygood_ex_diff = _mydiff_ex[_mymask_ex].reset_index(drop=True)
-                                    if not _mygood_ex.empty and _tail_excl_e and _km_y_ex not in _ex_jug_series_set:
-                                        # 🔄と同じく末尾番号に該当する台は除く（D4・ジャグラー機種は対象外）
+                                    _mygood_ex_diff = _mydiff_ex[_mymask_ex.values].reset_index(drop=True)
+                                    if not _mygood_ex.empty and _tail_excl_e:
+                                        # 🔄と同じく末尾番号に該当する台は除く（D4・D5でジャグラー機種も）
                                         _my_t_keep = ~_mygood_ex["台番"].apply(int).isin(_tail_excl_e)
                                         _mygood_ex = _mygood_ex[_my_t_keep.values].copy().reset_index(drop=True)
                                         _mygood_ex_diff = _mygood_ex_diff[_my_t_keep.values].reset_index(drop=True)
                                     if not _mygood_ex.empty:
                                         _has_jug_img_ex = any(_pn == "ジャグラーシリーズ優秀台.jpg" for _pn, _ in _aprev_imgs)
-                                        if _km_y_ex in _ex_jug_series_set and _has_jug_img_ex and not (with_slump and store == "秋葉原"):
-                                            _jug_ex_dfs.append(_mygood_ex)
+                                        if _km_y_ex in _ex_jug_series_set and not (with_slump and store == "秋葉原"):
+                                            # D5：🔄と同じく、設定「なし」・統合画像なしのときはどこへも戻さない
+                                            # （b600ad3 のカテゴリ分離。その他へも回さない）
+                                            if jug_extra_auto != "なし" and _has_jug_img_ex:
+                                                _jug_ex_dfs.append(_mygood_ex)
                                         else:
                                             _extra_dfs.append(_mygood_ex)
                                             _extra_diffs.append(_mygood_ex_diff)
@@ -25218,6 +25259,13 @@ def show_auto_page(with_slump: bool = False) -> None:
                             if _is_other_store(store) else bool(result.get("high_ratio_list")))
                         _jug_has_other = _has_kojin_jug_ex or _jug_hr_other or bool(result.get("zen_dai_list") and any(
                             item["name"] in _ex_jug_series_set for item in result.get("zen_dai_list", [])))
+                        if _aprev_imgs:
+                            # D5：⑥の🔄その他を更新と同じく、チェックONの高配分・全台系にジャグラー機種が
+                            # 残っているとき（または②にジャグラー機種）だけ「その他の…」にする（⑥と同じ画像にする）
+                            _jug_has_other = _has_kojin_jug_ex or any(
+                                _pv_is_on(store, uploaded.name, _sp_t)
+                                and (_hr_map.get(_sp_t) in _ex_jug_series_set or _zen_map.get(_sp_t) in _ex_jug_series_set)
+                                for _sp_t, _ in _aprev_imgs)
                         _jug_t = "その他のジャグラーシリーズの優秀台" if _jug_has_other else "ジャグラーシリーズの優秀台"
                         _jug_img_r = _build_machine_img(_jug_comb, _jug_t, None)
                         _save_jpeg(_jug_img_r, _jug_path, target_kb=800)
@@ -36358,6 +36406,33 @@ def _jug_off_ret_on(store: str) -> bool:
                 and store not in _JUG_OFF_RET_OFF_STORES)
     except Exception:
         return False
+
+
+def _jug_resort_pick(store: str, rows: "pd.DataFrame", diff: "pd.Series"):
+    """D5（2026-12-09）：チェックOFFのジャグラー高配分画像の台を戻すときの抽出（🔄その他を更新と同じ）。
+    juggler_jobs の条件＝ゲーム数（50G丸め）>= juggler_g_min かつ
+    （合算確率 <= 閾値 かつ 差枚 >= 0）または 差枚 >= 差枚ボーナス。判定の差枚は _jd()。
+    戻り値: (rows, diff)（どちらも index を振り直したもの）。🔄の式をそのまま写したもので、新しい判定は作らない。"""
+    _cfg = get_store_config(store)
+    _gmin = _cfg["juggler_g_min"]
+    _th = {_jm: (_jp, _jdd) for _jm, _jp, _jdd in _cfg["juggler_jobs"]}
+    _r = rows.copy().reset_index(drop=True)
+    _d = diff.reset_index(drop=True)
+    if "ゲーム数_rounded" not in _r.columns:
+        _r["ゲーム数_rounded"] = _r["ゲーム数"].apply(round_games)
+    if "合算確率_num" not in _r.columns:
+        _r["合算確率_num"] = _r.apply(
+            lambda r: r["ゲーム数_rounded"] / (r["BB"] + r["RB"])
+                      if (r["BB"] + r["RB"]) > 0 else float("inf"), axis=1)
+    _g_ok = _r["ゲーム数_rounded"] >= _gmin
+    _r = _r[_g_ok.values].reset_index(drop=True)
+    _d = _d[_g_ok.values].reset_index(drop=True)
+    if _r.empty:
+        return pd.DataFrame(), pd.Series(dtype=float)
+    _ps = _r["機種名"].apply(lambda _mm: _th.get(_mm, (float("inf"), float("inf")))[0])
+    _ds = _r["機種名"].apply(lambda _mm: _th.get(_mm, (float("inf"), float("inf")))[1])
+    _cond = ((_r["合算確率_num"] <= _ps.values) & (_jd(_d).values >= 0)) | (_jd(_d).values >= _ds.values)
+    return _r[_cond].copy().reset_index(drop=True), _d[_cond].reset_index(drop=True)
 
 
 def _jug_off_extras(df: "pd.DataFrame", diff: "pd.Series", off_machines: set,

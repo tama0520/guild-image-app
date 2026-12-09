@@ -709,13 +709,17 @@ def _is_sloverse_store(store: str) -> bool:
 _SONOTA_RESORT_EXCL_OTHER_SLUMP_STORES: "frozenset[str]" = frozenset({"パラッツォ三郷中央"})
 
 
+_SONOTA_RESORT_EXCL_PAGES: "frozenset[str]" = frozenset({"auto", "auto_slump", "auto_slump2", "other_slump"})
+
+
 def _sonota_resort_excl_on(store: str) -> bool:
-    """⑦のOFF画像→その他の再振り分けで、🔄と同じ並び（チェック中）・末尾の台の除外を使うか。"""
+    """⑦のOFF画像→その他の再振り分けで、🔄と同じ並び（チェック中）・末尾の台の除外を使うか。
+    🔄その他を更新は全店舗・全ページでこの除外をしているため、⑦（show_auto_page の
+    auto / auto_slump / auto_slump2 / other_slump）も全店舗で同じにする（D1/D2）。"""
     if _is_sloverse_store(store):
         return True
     try:
-        return (store in _SONOTA_RESORT_EXCL_OTHER_SLUMP_STORES
-                and st.session_state.get("page") == "other_slump")
+        return st.session_state.get("page") in _SONOTA_RESORT_EXCL_PAGES
     except Exception:
         return False
 
@@ -24766,6 +24770,18 @@ def show_auto_page(with_slump: bool = False) -> None:
                 # スロバース用だけ：チェックOFFの全台系・高配分（ジャグラー以外）をその他へ回すとき、
                 # 🔄その他を更新と同じく「チェック中の並び画像の台」と「末尾番号に該当する台」を除く
                 # （⑥→🔄 と ⑦ のその他を一致させる・末尾画像との二重掲載を防ぐ）。
+                # 🔄の _sue_bans_upd と同じ「末尾番号に該当する台」（並びOFF・（優秀台）OFF の
+                # その他への再振り分けで使う：D3/D4）
+                _tail_excl_e: set[int] = set()
+                if _df_res is not None:
+                    for _st_t in [t for i in range(1, 4)
+                                  if (t := st.session_state.get(f"suebangai_tail_input_{i}", "").strip())]:
+                        if _st_t == "ゾロ目":
+                            _tail_excl_e |= {int(b) for b in _df_res["台番"]
+                                             if (s := str(int(b))) and len(s) >= 2 and s[-2] == s[-1]}
+                        elif _st_t.isdigit() and len(_st_t) in (1, 2):
+                            _tail_excl_e |= {int(b) for b in _df_res["台番"]
+                                             if str(int(b))[-len(_st_t):] == _st_t}
                 _slv_excl_e: set[int] = set()
                 if _sonota_resort_excl_on(store) and _df_res is not None:
                     for _np_s, _nbl_s in (_narabi_ban_map_ex or {}).items():
@@ -24851,6 +24867,11 @@ def show_auto_page(with_slump: bool = False) -> None:
                                 _nb_non_jug_m = ~_nb_rows["機種名"].isin(_ex_jug_series_set)
                                 _nb_oth_part = _nb_rows[(_nb_non_jug_m) & (_jd(_nb_diff) >= 1000).values].copy().reset_index(drop=True)
                                 _nb_oth_diff = _nb_diff[(_nb_non_jug_m) & (_jd(_nb_diff) >= 1000).values].reset_index(drop=True)
+                                # 🔄と同じく末尾番号に該当する台は除く（末尾画像との二重掲載を防ぐ：D3）
+                                if not _nb_oth_part.empty and _tail_excl_e:
+                                    _nb_t_keep = ~_nb_oth_part["台番"].apply(int).isin(_tail_excl_e)
+                                    _nb_oth_part = _nb_oth_part[_nb_t_keep.values].copy().reset_index(drop=True)
+                                    _nb_oth_diff = _nb_oth_diff[_nb_t_keep.values].reset_index(drop=True)
                                 # 高配分・全台系画像がチェック済みの機種はその他へ追加しない
                                 if not _nb_oth_part.empty and _checked_img_machines_ex:
                                     _nb_oth_no_img = ~_nb_oth_part["機種名"].isin(_checked_img_machines_ex)
@@ -24913,6 +24934,11 @@ def show_auto_page(with_slump: bool = False) -> None:
                                     _mymask_ex = _jd(_mydiff_ex) >= 1000
                                     _mygood_ex = _myrows_ex[_mymask_ex.values].copy().reset_index(drop=True)
                                     _mygood_ex_diff = _mydiff_ex[_mymask_ex].reset_index(drop=True)
+                                    if not _mygood_ex.empty and _tail_excl_e and _km_y_ex not in _ex_jug_series_set:
+                                        # 🔄と同じく末尾番号に該当する台は除く（D4・ジャグラー機種は対象外）
+                                        _my_t_keep = ~_mygood_ex["台番"].apply(int).isin(_tail_excl_e)
+                                        _mygood_ex = _mygood_ex[_my_t_keep.values].copy().reset_index(drop=True)
+                                        _mygood_ex_diff = _mygood_ex_diff[_my_t_keep.values].reset_index(drop=True)
                                     if not _mygood_ex.empty:
                                         _has_jug_img_ex = any(_pn == "ジャグラーシリーズ優秀台.jpg" for _pn, _ in _aprev_imgs)
                                         if _km_y_ex in _ex_jug_series_set and _has_jug_img_ex and not (with_slump and store == "秋葉原"):

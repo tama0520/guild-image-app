@@ -701,6 +701,25 @@ def _is_sloverse_store(store: str) -> bool:
     return _is_other_store(store) and _other_store_cfg(store).get("_group") == _SLOVERSE_GROUP
 
 
+# ⑦（⑧）でチェックOFFの全台系・高配分（ジャグラー以外）を「その他の優秀台」へ回すとき、
+# 🔄その他を更新と同じく「チェック中の並び画像の台」と「末尾番号に該当する台」を除く対象。
+# スロバース用（920794e）に加え、「その他」のパラッツォ三郷中央 × スランプ付き（other_slump）だけ。
+# （12/8：SAOII_高配分OFF→SAOII 1225/1227/1228 が並び画像とその他に二重掲載され、
+#  ⑥🔄 2388×3851 と ⑦ 2404×4146 がずれて X投稿用画像が作られなかった）
+_SONOTA_RESORT_EXCL_OTHER_SLUMP_STORES: "frozenset[str]" = frozenset({"パラッツォ三郷中央"})
+
+
+def _sonota_resort_excl_on(store: str) -> bool:
+    """⑦のOFF画像→その他の再振り分けで、🔄と同じ並び（チェック中）・末尾の台の除外を使うか。"""
+    if _is_sloverse_store(store):
+        return True
+    try:
+        return (store in _SONOTA_RESORT_EXCL_OTHER_SLUMP_STORES
+                and st.session_state.get("page") == "other_slump")
+    except Exception:
+        return False
+
+
 def _sloverse_label(store: str) -> str:
     """画面の見出し・サイドバー現在地に出す店舗名。スロバース用の店舗と「その他」の店舗は display_name
     （内部キー「〇〇（スロバース）」「〇〇（その他）」の店舗は正式名）を返し、それ以外の店舗は store のまま。
@@ -24748,7 +24767,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                 # 🔄その他を更新と同じく「チェック中の並び画像の台」と「末尾番号に該当する台」を除く
                 # （⑥→🔄 と ⑦ のその他を一致させる・末尾画像との二重掲載を防ぐ）。
                 _slv_excl_e: set[int] = set()
-                if _is_sloverse_store(store) and _df_res is not None:
+                if _sonota_resort_excl_on(store) and _df_res is not None:
                     for _np_s, _nbl_s in (_narabi_ban_map_ex or {}).items():
                         if _pv_is_on(store, uploaded.name, _np_s):
                             _slv_excl_e |= {int(_b) for _b in (_nbl_s or [])}

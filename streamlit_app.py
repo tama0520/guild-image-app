@@ -24726,6 +24726,11 @@ def show_auto_page(with_slump: bool = False) -> None:
             _oy_e_bans = None
             _oy_son_e = None
             _unchecked_kojin_y: set[str] = set()  # プレビューでチェック外しされたkojin優秀台機種（全店舗共通）
+            # D6：チェックOFFの高配分画像のうち⑤オススメ登録機種（非ジャグラー）。🔄その他を更新の
+            # _rec_unchecked_machines と同じく、その他へは入れず⑤オススメ画像へ戻す。
+            _rec_off_hr_e: set[str] = set()
+            _rec_set_e: set[str] = {m.strip() for _rb_e in (recommended_blocks or [])
+                                    for m in _rb_e["machines"] if m.strip()}
             _aprev_imgs = st.session_state.get(f"auto_preview_imgs_{store}")
             if _aprev_imgs and result["ok"]:
                 _df_res   = result.get("df")
@@ -24870,6 +24875,9 @@ def show_auto_page(with_slump: bool = False) -> None:
                                 if not _m_good.empty:
                                     if _m in _ex_jug_series_set and not (with_slump and store == "秋葉原"):
                                         _jug_ex_dfs.append(_m_good)
+                                    elif _m not in _ex_jug_series_set and _m in _rec_set_e:
+                                        # D6：🔄と同じく⑤オススメ登録機種はその他へ入れず、⑤画像へ戻す
+                                        _rec_off_hr_e.add(_m)
                                     else:
                                         _extra_dfs.append(_m_good)
                                         _extra_diffs.append(_m_good_diff)
@@ -25349,6 +25357,9 @@ def show_auto_page(with_slump: bool = False) -> None:
                     if kojin_enabled:
                         zen_dai_names    |= {m.strip() for m in kojin_zentai_machines if m.strip()}
                         high_ratio_names |= {m.strip() for m in kojin_yushu_machines if m.strip()}
+                    if _rec_off_hr_e:
+                        # D6：🔄と同じく、チェックOFFで⑤へ戻した機種は高配分扱いにしない
+                        high_ratio_names -= _rec_off_hr_e
                     # 台番単位除外用: 自動生成画像へ実際に掲載された台番
                     # ②個別画像はこの時点でまだ result に積まれていない（生成は後段）ため、
                     # ⑦プレビューと同じ _collect_kojin_bans で先回りして集める。
@@ -25361,6 +25372,11 @@ def show_auto_page(with_slump: bool = False) -> None:
                             _exec_pub_bans |= _collect_kojin_bans(
                                 df_pipe, diff_pipe, kojin_zentai_machines, kojin_yushu_machines,
                                 store, force_1k=(with_slump and store == "秋葉原"))
+                        if _rec_off_hr_e and _exec_pub_bans:
+                            # D6：🔄と同じく、チェックOFFで⑤へ戻した機種の台は掲載済みから外す（⑤で拾う）
+                            _exec_pub_bans -= {
+                                int(_b) for _b in
+                                df_pipe[df_pipe["機種名"].isin(_rec_off_hr_e)]["台番"].dropna()}
                     _rec_fn_map_exec = _rec_block_fn_map(recommended_blocks)
                     # モグ玄・新宿歌舞伎町のスランプ付きだけ：並びに加えて列・末尾の台番も⑤から台番単位で外す（🔍と同じ。他店舗は並びのまま）
                     _rec_nb_exec = set(narabi_bans or set()) | _mogu_kabu_rec_exc_bans(

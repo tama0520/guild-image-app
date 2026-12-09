@@ -19711,7 +19711,16 @@ def show_auto_page(with_slump: bool = False) -> None:
                                     str(_j + 1), _k_ms, _kojin_candidates,
                                     default=_kojin_default(_kojin_excel, store, _k_ms),
                                     on_change=_save_auto_inputs, on_change_args=(store, _auto_xl))
-            st.markdown("#### はにぃポスト結果考察")
+            if store == "モグ玄・新大久保":
+                # モグ玄・新大久保だけ：前半は「全台」「優秀台」と同じ太字（**…**）・同じ文字サイズ、
+                # 後半の補足（半角括弧）だけ赤・小さめの文字にする（表示だけ。入力欄・保存キーは不変）
+                st.markdown(
+                    "**はにぃポスト結果考察**"
+                    '<span style="color:#D32F2F;font-size:0.8em;font-weight:400;">'
+                    "(不発の場合は記入せず、下記のその他の好成績機種に機種名を記入)</span>",
+                    unsafe_allow_html=True)
+            else:
+                st.markdown("#### はにぃポスト結果考察")
             _mshino_cols(0, _MSHINO_TOP_N)
             st.markdown(f"#### {_MSHINO_LOW_TITLE}")
             _mshino_cols(_MSHINO_TOP_N, _MSHINO_LOW_N)

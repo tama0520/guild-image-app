@@ -11477,16 +11477,23 @@ _XPOST_OLD_OUT_RE = re.compile(r"^X投稿用_\d+\.jpg$")     # 旧名（2026-11-
 _XPOST_PV_OUT_RE = re.compile(r"^00_X投稿_\d{3}\.jpg$")
 
 
+# 2026-12-09：スランプ付き結果ポスト用の4店舗（_xpost_add_mode＝秋葉原・上野本館・上野新館・新小岩 × page=auto_slump）も
+# 00_X投稿_001.jpg〜 にそろえる。スロバース用は 001.jpg〜 のまま。
+def _xpost_x00_names(store: "str | None") -> bool:
+    """合成画像を 00_X投稿_NNN.jpg で出す店舗・モードか（29店舗＋スランプ付き4店舗）。"""
+    return store is not None and (_xpost_preview_only(store) or _xpost_add_mode(store))
+
+
 def _xpost_out_name(n: int, store: "str | None" = None) -> str:
-    """結合画像の出力ファイル名（使った枠を詰めた連番：1→001.jpg／29店舗は 00_X投稿_001.jpg）。"""
-    if store is not None and _xpost_preview_only(store):
+    """結合画像の出力ファイル名（使った枠を詰めた連番：1→001.jpg／_xpost_x00_names なら 00_X投稿_001.jpg）。"""
+    if _xpost_x00_names(store):
         return f"00_X投稿_{n:03d}.jpg"
     return f"{n:03d}.jpg"
 
 
 def _xpost_add_out_re(store: str):
-    """_xpost_finalize_add が出す合成画像の名前の型（29店舗は 00_X投稿_NNN.jpg・4店舗は NNN.jpg）。"""
-    return _XPOST_PV_OUT_RE if _xpost_preview_only(store) else _XPOST_OUT_RE
+    """_xpost_finalize_add が出す合成画像の名前の型（_xpost_x00_names なら 00_X投稿_NNN.jpg・それ以外は NNN.jpg）。"""
+    return _XPOST_PV_OUT_RE if _xpost_x00_names(store) else _XPOST_OUT_RE
 
 
 def _xpost_is_out(fn: str) -> bool:
@@ -11827,13 +11834,33 @@ def _xpost_auto_layout(order: list, imgs: dict, sizes: dict, store: str = "") ->
     return _xl.auto_layout_slv_tall(auto, sizes, last=[i for i in auto if i.startswith(_XPOST_LAST_GROUP)])
 
 
-def _xpost_unplaced_warn(order: list, imgs: dict, layout: dict) -> list:
-    """未配置の素材のうち警告するもの（表／横版のどちらかが配置済みなら、もう一方は数えない）。"""
+# 2026-12-09：「その他の優秀台」の素材（生成時のファイル名＝素材IDの完全一致）。+1,000／+2,000／+3,000枚以上は同じ
+# 区分の抽出条件違いなので、指定8組（_xpost_sonota_group_on）では1つでも配置済みなら残りを未配置警告に出さない。
+_XPOST_SONOTA_IDS: "frozenset[str]" = frozenset(
+    _b + _s for _b in ("その他の優秀台ピックアップ", "その他の優秀台+1,000枚以上",
+                       "その他の優秀台+2,000枚以上", "その他の優秀台+3,000枚以上")
+    for _s in (".jpg", "_side.jpg"))
+_XPOST_SONOTA_GROUP_AUTO_STORES: "frozenset[str]" = frozenset({"渋谷新館", "赤坂見附", "稲毛", "新小岩"})
+
+
+def _xpost_sonota_group_on(store: "str | None") -> bool:
+    """「その他の優秀台」をまとめて未配置判定する組か（スランプ付き4店舗＋結果ポスト用の渋谷新館・赤坂見附・稲毛・新小岩）。"""
+    if not store:
+        return False
+    return _xpost_add_mode(store) or (_xpost_auto_mode(store) and store in _XPOST_SONOTA_GROUP_AUTO_STORES)
+
+
+def _xpost_unplaced_warn(order: list, imgs: dict, layout: dict, store: "str | None" = None) -> list:
+    """未配置の素材のうち警告するもの（表／横版のどちらかが配置済みなら、もう一方は数えない）。
+    指定8組では「その他の優秀台」（_XPOST_SONOTA_IDS）が1つでも配置済みなら、同じ区分の未配置は数えない。"""
     import xpost_layout as _xl
     used = set(_xl.placed_ids(layout))
+    _son_placed = _xpost_sonota_group_on(store) and bool(used & _XPOST_SONOTA_IDS)
     out = []
     for _i in order:
         if _i in used:
+            continue
+        if _son_placed and _i in _XPOST_SONOTA_IDS:
             continue
         _pair = (_i[:-9] + ".jpg") if _i.endswith("_side.jpg") else (_i[:-4] + "_side.jpg")
         if _pair in imgs and _pair in used:
@@ -12435,11 +12462,11 @@ def _xpost_editor(store: str, excel_name: str, with_slump: bool, exec_label: str
                    "（右の完成画像プレビューで確認できます）。")
     if _conf_ok and (_add or _oth):
         st.success(f"✅ 配置は確定済みです。{_xn}で従来の画像・結果テキストに加えて、"
-                   + ("00_X投稿_001〜008.jpg" if _oth else "001〜008.jpg") + "（使った枚数分）を出力します。")
+                   + ("00_X投稿_001〜008.jpg" if _xpost_x00_names(store) else "001〜008.jpg") + "（使った枚数分）を出力します。")
     elif _conf_ok:
         st.success(f"✅ 配置は確定済みです。{_xn}で 001〜008.jpg（使った枚数分）と結果テキストだけを出力します。")
     elif _used and (_add or _oth):
-        st.warning(f"⚠️ 配置が未確定です。X投稿用画像（{'00_X投稿_001.jpg' if _oth else '001.jpg'}〜）が必要なときは、"
+        st.warning(f"⚠️ 配置が未確定です。X投稿用画像（{'00_X投稿_001.jpg' if _xpost_x00_names(store) else '001.jpg'}〜）が必要なときは、"
                    f"{_xn}の前に「✅ この配置で確定」を"
                    f"押してください（未確定のままでも{_xn}は実行でき、従来の画像・結果テキストだけを出力します）。")
     elif _used:
@@ -12455,7 +12482,7 @@ def _xpost_editor(store: str, excel_name: str, with_slump: bool, exec_label: str
     if _both:
         st.warning("⚠️ 同じ内容の表と横版（_side）を両方配置しています（内容が重複します）："
                    + "、".join(i[:-9] for i in _both))
-    _un = _xpost_unplaced_warn(order, imgs, layout)
+    _un = _xpost_unplaced_warn(order, imgs, layout, store)
     if _un and _used:
         st.warning((f"⚠️ 未配置の素材があります（X投稿用画像には入りません・個別画像は従来どおり出力します）："
                     if (_add or _oth) else f"⚠️ 未配置の素材があります（{_xn}では出力されません）：")

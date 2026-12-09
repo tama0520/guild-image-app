@@ -6947,6 +6947,24 @@ def _sloverse_narabi_images(df: "pd.DataFrame | None", narabi_ranges: list, out_
     return saved
 
 
+# 2026-12-09：⑦の並び画像を⑥プレビュー（③並び画像の _build_machine_img）と同じアプリ内描画で作る
+# page × 店舗（スロバース用は _sloverse_theme() の従来どおりで、ここには含めない）。
+# 外部の並びスクリプト（convert_narabi_pil.py）は列幅が固定値（機種名266px など）で、合算確率も
+# 丸めたG数で計算するため、⑥と寸法・内容が変わり（稲毛 12/08 は⑥969×302→⑦1035×304・縦横比+6%）、
+# X投稿用画像の寸法安全チェックで合成画像が止まっていた。描画は _sloverse_narabi_images()（⑥と同じ手順）を
+# 使う。列画像（列仕掛け）・他の店舗・他のページは従来どおり外部スクリプトのまま。
+_NARABI_APP_DRAW_PAGE_STORES: "frozenset[tuple[str, str]]" = frozenset({("auto", "稲毛")})
+
+
+def _narabi_app_draw_on(store: str) -> bool:
+    """⑦の並び画像を⑥と同じアプリ内描画で作る page × 店舗か（_NARABI_APP_DRAW_PAGE_STORES）。
+    Streamlit 外では False。"""
+    try:
+        return (st.session_state.get("page"), store) in _NARABI_APP_DRAW_PAGE_STORES
+    except Exception:
+        return False
+
+
 def _build_sloverse_machine_img(df_m: pd.DataFrame, title: str,
                                 summary_stat: dict | None = None) -> Image.Image:
     """スロバース用の機種別表画像（水色フレーム・タイトル台座・表）。
@@ -25215,7 +25233,8 @@ def show_auto_page(with_slump: bool = False) -> None:
             _narabi_img_ok = narabi_ok and store not in _BAN_LIST_IMG_STORES
             # スロバース用だけ、並び画像は⑥プレビューと同じアプリ内描画（水色デザイン・集計バー）で作り、
             # 外部の並びスクリプトには並びを渡さない（列画像の扱い・他店舗は従来どおり）。
-            _slv_narabi_app = _narabi_img_ok and _sloverse_theme()
+            # 稲毛×結果ポスト用（_narabi_app_draw_on）も同じアプリ内描画で作る（⑥と寸法・内容を一致させる）。
+            _slv_narabi_app = _narabi_img_ok and (_sloverse_theme() or _narabi_app_draw_on(store))
             if _narabi_img_ok or retsu_ok:
                 ok_n, out_n, err_n = True, "", ""
                 if _slv_narabi_app:
@@ -25223,7 +25242,8 @@ def show_auto_page(with_slump: bool = False) -> None:
                     os.makedirs(narabi_dir, exist_ok=True)
                     try:
                         _slv_nfs = _sloverse_narabi_images(result.get("df"), narabi_ranges, narabi_dir)
-                        out_n = f"スロバース並び画像 {len(_slv_nfs)}枚"
+                        out_n = (f"スロバース並び画像 {len(_slv_nfs)}枚" if _sloverse_theme()
+                                 else f"並び画像（⑥と同じ描画） {len(_slv_nfs)}枚")
                     except Exception as _e_slvn:
                         ok_n, err_n = False, f"スロバース並び画像の作成に失敗: {_e_slvn}"
                 if ok_n and ((_narabi_img_ok and not _slv_narabi_app) or retsu_ok):

@@ -22875,6 +22875,11 @@ def show_auto_page(with_slump: bool = False) -> None:
                                     _upd_extra_diffs.append(_jo_d[_jo_1k].reset_index(drop=True))
                             # OFF の統合画像は作り直さない（個別OFF分は上で戻し済み）
                             _jug_extra_dfs = []
+                        if _jug_extra_dfs and _rec_ban_level and (_rec_machines_set & _jug_series_set):
+                            # 1301431：新小岩スランプ付きで⑤にジャグラー機種があるときは⑤ジャグラー枠が
+                            # 正本で、通常のジャグラーシリーズ優秀台.jpg は作らない（その他へも回さない）。
+                            # チェックOFFのジャグラー機種の台で統合画像を作り直さない（⑦と同じ）
+                            _jug_extra_dfs = []
                         _new_prev = list(_auto_previews)
                         _updated  = False
                         # overflowデータ（ジャグラー）がジャグラーシリーズ優秀台に移る台番を事前計算
@@ -25215,6 +25220,11 @@ def show_auto_page(with_slump: bool = False) -> None:
                                 _save_jpeg(_build_machine_img(_sk_df_regen, "その他の優秀台ピックアップ", None), _sk_path_regen, target_kb=800)
                             elif os.path.exists(_sk_path_regen):
                                 os.remove(_sk_path_regen)
+                if _jug_ex_dfs and _rec_ban_level and (_rec_set_e & _ex_jug_series_set):
+                    # 1301431：新小岩スランプ付きで⑤にジャグラー機種があるときは⑤ジャグラー枠が
+                    # 正本で、通常のジャグラーシリーズ優秀台.jpg は作らない（その他へも回さない）。
+                    # 🔄と同じく、チェックOFFのジャグラー機種の台で統合画像を作り直さない
+                    _jug_ex_dfs = []
                 # ジャグラーシリーズ優秀台を再生成（秋葉原スランプ付きは生成しない）
                 if _jug_ex_dfs and _df_res is not None and not (with_slump and store == "秋葉原"):
                     _jug_path = os.path.join(output_dir, "ジャグラーシリーズ優秀台.jpg")

@@ -18671,6 +18671,10 @@ _ART_CK_NAME_STORES: "frozenset[str]" = frozenset({"新宿歌舞伎町"})
 # 記事用の🔄その他を更新／⑧で、チェックOFF画像の台を「その他の優秀台」へ戻すとき、
 # 最終プレビューで**まだONの画像に載っている台**を除外する店舗（重複掲載を防ぐ）。
 _ART_SON_ON_EXC_STORES: "frozenset[str]" = frozenset({"新宿歌舞伎町"})
+# 記事用⑧でチェックOFF画像の台を戻して「その他の優秀台ピックアップ」を作り直すとき、
+# 🔄・pipeline・スランプ合成と同じ高解像度倍率（_art_hq_scale_for）で描く店舗（2026-12-10）。
+# 現在通常操作で開ける記事用は新宿歌舞伎町だけのため、ここに限定する（他店舗は従来どおり1倍）。
+_ART_SON_REGEN_HQ_STORES: "frozenset[str]" = frozenset({"新宿歌舞伎町"})
 
 
 def _art_on_img_bans(store: str, imgs: list, ban_map: dict,
@@ -30165,6 +30169,7 @@ def show_auto_article_page() -> None:
             # ── プレビューでチェックを外した画像を削除・再生成 ────────────
             _art_aprev_imgs = st.session_state.get(f"art_preview_imgs_{store}")
             _arj_regen_bans_e = None  # 新仕様で作り直したジャグラー統合の掲載台（ban_map・4分割用）
+            _ar_son_regen_bans_e = None  # ⑧で作り直したその他の掲載台（新宿歌舞伎町だけ ban_map へ）
             if _art_aprev_imgs and result["ok"]:
                 _ardf   = result.get("df")
                 _ardr   = result.get("diff_raw")
@@ -30276,9 +30281,15 @@ def show_auto_article_page() -> None:
                     if store in _ART_SON_ON_EXC_STORES:
                         _arsc = _arsc.drop_duplicates(subset=["台番"])
                     _arsc = _arsc.iloc[_arsc["台番"].argsort()].reset_index(drop=True)
+                    # 新宿歌舞伎町だけ：🔄・pipeline・後段のスランプ合成と同じ倍率で描く（他店舗は従来どおり1倍）
+                    _ar_son_hq = (_art_hq_scale_for("その他の優秀台ピックアップ.jpg", store, len(_arsc))
+                                  if store in _ART_SON_REGEN_HQ_STORES else 1.0)
                     _save_jpeg(_build_machine_img(_arsc, "その他の優秀台ピックアップ", None,
-                                                  no_bar=_art_sonota_no_bar(store)),
-                               _arsonp, target_kb=800)
+                                                  no_bar=_art_sonota_no_bar(store),
+                                                  **({"hq_scale": _ar_son_hq} if _ar_son_hq > 1.0 else {})),
+                               _arsonp, target_kb=(_ART_HQ_TARGET_KB if _ar_son_hq > 1.0 else 800))
+                    if store in _ART_SON_REGEN_HQ_STORES:
+                        _ar_son_regen_bans_e = [int(b) for b in _arsc["台番"].tolist()]
                     if _ar_man_base:
                         # スランプ合成の台番も作り直した表と同じにする
                         _man_son_fn_e = "その他の優秀台ピックアップ.jpg"
@@ -30319,9 +30330,15 @@ def show_auto_article_page() -> None:
                         _arson2  = pd.concat(_ardfs2, ignore_index=True)
                         _arson2  = _arson2.drop_duplicates(subset=["台番"])
                         _arson2  = _arson2.iloc[_arson2["台番"].argsort()].reset_index(drop=True)
+                        # 新宿歌舞伎町だけ：🔄の5台以下→その他と同じ倍率（他店舗は従来どおり1倍）
+                        _ar_son_hq2 = (_art_hq_scale_for("その他の優秀台ピックアップ.jpg", store, len(_arson2))
+                                       if store in _ART_SON_REGEN_HQ_STORES else 1.0)
                         _save_jpeg(_build_machine_img(_arson2, "その他の優秀台ピックアップ", None,
-                                                      no_bar=_art_sonota_no_bar(store)),
-                                   _arsonp2, target_kb=800)
+                                                      no_bar=_art_sonota_no_bar(store),
+                                                      **({"hq_scale": _ar_son_hq2} if _ar_son_hq2 > 1.0 else {})),
+                                   _arsonp2, target_kb=(_ART_HQ_TARGET_KB if _ar_son_hq2 > 1.0 else 800))
+                        if store in _ART_SON_REGEN_HQ_STORES:
+                            _ar_son_regen_bans_e = [int(b) for b in _arson2["台番"].tolist()]
                         _log(f"  ✅ ジャグラー{len(_arjcomb)}台→overflow: その他の優秀台ピックアップに追加({len(_arson2)}台)")
                     else:
                         _arjhkj  = any(m.strip() in _arjss for m in (kojin_zentai_machines + kojin_yushu_machines) if m.strip())
@@ -30396,6 +30413,9 @@ def show_auto_article_page() -> None:
                 # 作り直したジャグラー統合は、実際に表へ載せた台番でスランプを付ける
                 if _arj_regen_bans_e:
                     _art_bm_sl[_ART_JUG_FN] = _arj_regen_bans_e
+                # 新宿歌舞伎町：⑧で作り直したその他は、表に載せた台番でスランプ・液晶を付ける（🔄と同じ）
+                if _ar_son_regen_bans_e:
+                    _art_bm_sl["その他の優秀台ピックアップ.jpg"] = _ar_son_regen_bans_e
                 # 並び・列の ban_map。
                 # _ART_NARABI_BANMAP_STORES の店舗だけ、⑦プレビューが残した
                 # session_state のスナップショットではなく **現在の入力値から再計算**する。

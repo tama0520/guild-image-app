@@ -204,12 +204,12 @@ Excel 1ファイルから3ステップで全画像を生成する：
 
 | ファイル | 対象 |
 |---|---|
-| [`docs/specs/cloud_infra.md`](docs/specs/cloud_infra.md) | Cloud↔GitHub同期・store_settings運用・機種画像/機種名変換の同期・packages.txt・未知pageの無限rerun・Cloudデータのバックアップ／選択的な復元（管理者専用） |
+| [`docs/specs/cloud_infra.md`](docs/specs/cloud_infra.md) | Cloud↔GitHub同期・store_settings運用・機種画像/機種名変換の同期・packages.txt・未知pageの無限rerun・Cloudデータのバックアップ／選択的な復元（管理者専用）・Cloud保存データの自動保存／自動復元 v2.1（対象5ファイル・store_settings 対象外・トークン更新は認証情報だけ差し替え） |
 | [`docs/specs/top_ui_tools.md`](docs/specs/top_ui_tools.md) | ページ遷移・トップ／スマホメニュー・おすすめ・本日の仕事（GITHUB_TOKEN期限切れの401と復旧手順を含む）・機能選択ボタン・サイドバー・機種名変換（pisionチェックの店舗選択は固定12→五十音順→A〜Z・読み仮名は masters/name_conv_store_yomi.json） |
 | [`docs/specs/input_persistence.md`](docs/specs/input_persistence.md) | auto_page_inputs.json・②個別画像の日付単位保存・⑤オススメの永続化・初期値の受け渡し・同日再取得 |
 | [`docs/specs/result_extraction.md`](docs/specs/result_extraction.md) | 判定条件・旧スクリプト・②全台除外・📝記入部分のみ・🎯掲載台を選ぶ・その他／ジャグラーの再振り分け・_dedup_previews |
 | [`docs/specs/narabi_retsu.md`](docs/specs/narabi_retsu.md) | 列画像・列仕掛けの表記と除外・並び記入枠・⑧列画像の補正後差枚 |
-| [`docs/specs/result_images.md`](docs/specs/result_images.md) | 表画像デザイン・スランプグラフ・液晶はめ込み／停止・#FFFFCB背景・side画像・青タイトルバー・パネル対象・手入力画像のスランプ・スロバース用スランプ・スロバースX投稿用画像結合（スロバース用11店舗）・4店舗スランプ付きのX投稿用画像（追加方式・00_X投稿_001.jpg〜・その他の優秀台は1つ配置で未配置警告なし）・パラッツォ三郷中央スランプ付きの⑦その他から並び／末尾の台を除外（X投稿の寸法不一致解消）・⑦のOFF画像→その他で🔄と同じく並び／末尾の台を除外（全店舗・D1〜D4）・稲毛の結果ポスト用は⑦並び画像も⑥と同じ描画（X投稿の寸法一致）・⑦でOFFにしたジャグラー画像の台を🔄と同じ条件で戻す（D5）・⑦でOFFにした⑤オススメ登録機種の高配分は⑤画像へ戻す（D6）・新小岩スランプ付き⑤ジャグラー枠ありでは🔄でもジャグラー統合画像を作り直さない・「その他」店舗／結果ポスト用（page=auto）のX投稿用画像（確定配置から00_X投稿_001.jpg〜を⑦／⑧で出力・ZIPにも） |
+| [`docs/specs/result_images.md`](docs/specs/result_images.md) | 表画像デザイン・スランプグラフ・液晶はめ込み／停止・#FFFFCB背景・side画像・青タイトルバー・パネル対象・手入力画像のスランプ・スロバース用スランプ・スロバースX投稿用画像結合（スロバース用11店舗）・4店舗スランプ付きのX投稿用画像（追加方式・00_X投稿_001.jpg〜・その他の優秀台は1つ配置で未配置警告なし）・パラッツォ三郷中央スランプ付きの⑦その他から並び／末尾の台を除外（X投稿の寸法不一致解消）・⑦のOFF画像→その他で🔄と同じく並び／末尾の台を除外（全店舗・D1〜D4）・稲毛の結果ポスト用は⑦並び画像も⑥と同じ描画（X投稿の寸法一致）・⑦でOFFにしたジャグラー画像の台を🔄と同じ条件で戻す（D5）・⑦でOFFにした⑤オススメ登録機種の高配分は⑤画像へ戻す（D6）・新小岩スランプ付き⑤ジャグラー枠ありでは🔄でもジャグラー統合画像を作り直さない・「その他」店舗／結果ポスト用（page=auto）のX投稿用画像（確定配置から00_X投稿_001.jpg〜を⑦／⑧で出力・ZIPにも）・X投稿の配置 layouts.json の Cloud 自動保存（素材は対象外） |
 | [`docs/specs/result_text.md`](docs/specs/result_text.md) | 結果テキストの記号・表記・新小岩⑤・新大久保はにぃポスト・渋谷新館オススメポスター・スロバース用結果テキスト・スロバース用AI文章生成（Claude API） |
 | [`docs/specs/result_post_stores.md`](docs/specs/result_post_stores.md) | 新宿歌舞伎町3系統・新小岩⑤ジャグラー・稲毛/新小岩/3店舗のslotterguild取得・slotterguild取得の診断ログ・slotterguild Cloud手動取込・gap猫撤去・マイジャグVI・ジャグラー閾値記憶・3対象の差枚をPision元値で表示（判定は従来・f973b94で安全装置廃止＝どんな差枚でも元値表示・80199a2で各台の表示だけ+19,000枚上限） |
 | [`docs/specs/rote.md`](docs/specs/rote.md) | ローテ画像・ランキング・週間／月間オススメ表・ローテ結果テキスト・渋谷新館／新宿歌舞伎町ローテ |

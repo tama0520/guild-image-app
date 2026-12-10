@@ -38930,6 +38930,18 @@ def main() -> None:
         initial_sidebar_state="expanded",
     )
 
+    # Cloudのみ: 保存データの自動復元・自動保存（プロセスごとに1回・Secrets 未設定なら何もしない・2026-12-05 試作）
+    # ローカル（Windows）では呼ばない。失敗してもアプリの起動は続ける
+    if _IS_CLOUD:
+        try:
+            import cloud_autosave as _cas
+            _cas.boot(BASE_DIR, get_secret_value, is_cloud=True)
+            if _cas.needs_attention() and not st.session_state.get("_cas_notified"):
+                st.session_state["_cas_notified"] = True
+                st.toast("⚠️ Cloud自動保存／復元で確認が必要です（管理者ページ）", icon="⚠️")
+        except Exception:
+            pass
+
     init_session_state()
     _sync_from_query_params()
     # 一時非表示のメニュー（_ITYPE_HIDDEN_PAGE_REDIRECT）へURLの以前の選択状態から入らない

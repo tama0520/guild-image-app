@@ -95,6 +95,9 @@ def render(base_dir: str, get_secret, is_cloud: bool, extra_stores: "set | None"
         st.cache_data.clear()
         st.success("読み直しました。トップへ戻って確認してください。")
 
+    # ── 自動保存・自動復元の状態（2026-12-05 試作）──
+    _render_autosave_status(is_cloud)
+
     # ── 3. 復元（選んだものだけ）──
     st.markdown("### ③ バックアップから復元（選んだものだけ）")
     if not allow_restore:
@@ -148,3 +151,70 @@ def render(base_dir: str, get_secret, is_cloud: bool, extra_stores: "set | None"
                                        file_name=os.path.basename(res["snapshot"]), mime="application/zip",
                                        key="cb_snap_dl")
             st.info("開いている他のページは、ページを開き直す（F5）と復元後の値で表示されます。")
+
+
+def _render_autosave_status(is_cloud: bool) -> None:
+    """④ 自動保存・自動復元の状態（認証済みの管理者だけが見る）。データを変えるボタンには確認チェックを付ける。"""
+    st.markdown("### ④ 自動保存・自動復元の状態")
+    try:
+        import cloud_autosave as cas
+    except Exception:
+        st.caption("自動保存の部品が読み込めません。")
+        return
+    s = cas.status()
+    st.caption(f"状態：{s.get('state')}　／　基準（main の初期データ）：{s.get('base_source') or '—'}")
+    _HINT = {"auth": "トークンが無効・期限切れ・権限不足の可能性があります。Secrets の CLOUD_AUTOSAVE_TOKEN を確認してください。",
+             "network": "保存先（GitHub）に接続できません。時間をおいて自動で再試行します。",
+             "conflict": "別のプロセスと保存が重なりました。自動で読み直して再試行します。",
+             "base": "main の初期データを取得できないため、初回保存を保留しています。手動バックアップを取ってください。",
+             "data": "保存データの内容に問題があります。下の警告を確認してください。"}
+    if s.get("halted"):
+        st.error("停止中：" + str(s["halted"]))
+    if s.get("last_error"):
+        st.warning(f"{s['last_error']}（連続 {s.get('fail_count', 0)} 回）")
+        if s.get("last_error_kind") in _HINT:
+            st.caption("確認すること：" + _HINT[s["last_error_kind"]])
+    fr = s.get("first_run")
+    if fr:
+        (st.success if fr.get("verified") else st.warning)(
+            f"初回保存：{fr.get('state')}・Cloud にだけある値 {fr.get('keys')} キー（{len(fr.get('files') or [])} ファイル）")
+    lr, ls = s.get("last_restore"), s.get("last_save")
+    if lr and not lr.get("first_run"):
+        st.caption(f"起動時の復元：{lr['at']}・{len(lr['files'])}ファイル {lr['keys']}キー・競合 {lr['conflicts']}・"
+                   f"起動後の編集を優先 {lr['kept_local']}")
+    if ls:
+        st.caption(f"最後に保存できた時刻：{ls['at']}・保存中のキー {ls['keys']}・{ls['commit']}")
+    for w in (s.get("warnings") or [])[-10:]:
+        st.caption("・" + str(w))
+    eng = cas.engine()
+    if not is_cloud or eng is None:
+        return
+    pend = eng.pending_summary()
+    if pend.get("pending_keys"):
+        st.warning(f"まだ保存先に送れていない変更：{pend['pending_keys']} 件（Reboot の前に「今すぐ保存」で 0 にしてください）")
+    elif pend.get("pending_keys") == 0:
+        st.caption("未送信の変更：0 件（Reboot しても失われません）")
+    c1, c2 = st.columns(2)
+    if c1.button("💾 今すぐ保存", key="cas_save"):
+        r = eng.save_now("manual")
+        (st.success if r["ok"] else st.error)(r["msg"])
+    if s.get("halted") or not s.get("restored"):
+        ok = c2.checkbox("警告の内容を確認しました（再開すると「今の値 == 保存時の基準」のキーだけ保存値で書き換わります）",
+                         key="cas_resume_ok")
+        if c2.button("▶ 復元をやり直して自動保存を再開", key="cas_resume", disabled=not ok):
+            r = cas.resume_after_check()
+            st.cache_data.clear()
+            st.info(f"状態：{r.get('state')}")
+    confl = s.get("conflicts") or []
+    if confl:
+        st.markdown("#### 競合（管理者が選ぶまで、保存側の値は消しません）")
+        for c in confl[:30]:
+            with st.expander(f"{c['file']} / {c['key']}（{c.get('reason') or ''}・{c.get('detected_at') or ''}）"):
+                ch = st.radio("どちらを残しますか", ["今の値（ファイルを変えない）", "保存側の値（ファイルへ書く・書く前に退避）"],
+                              key=f"cas_c|{c['file']}|{c['key']}", index=0)
+                okc = st.checkbox("内容を確認しました", key=f"cas_cok|{c['file']}|{c['key']}")
+                if st.button("決定", key=f"cas_cbtn|{c['file']}|{c['key']}", disabled=not okc):
+                    r = eng.resolve_conflict(c["file"], c["key"], "use_saved" if ch.startswith("保存側") else "keep_current")
+                    if ch.startswith("保存側"):
+                        st.cache_data.clear()
+                    (st.success if r["ok"] else st.error)(r["msg"])

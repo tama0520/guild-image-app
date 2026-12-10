@@ -30246,6 +30246,17 @@ def show_auto_article_page() -> None:
                         _arxdfs = [_d[_k.values].reset_index(drop=True) for _d, _k in zip(_arxdfs, _ar_keep)]
                         _arxdis = [_di for _di, _d in zip(_arxdis, _arxdfs) if not _d.empty]
                         _arxdfs = [_d for _d in _arxdfs if not _d.empty]
+                # D7：🔄その他を更新（_a_sue_bans_upd）と同じく、チェックOFF画像から戻す台のうち
+                # 末尾番号に該当する台（④末尾の入力値・_art_tail_bans）は「その他」へ入れない。
+                # 戻す台だけに掛ける（土台のその他・📝の土台は従来どおり）。
+                _ar_sue_bans_e = (_art_tail_bans(_ardf, _sue_tails_art)
+                                  if _ardf is not None else set())
+                if _ar_sue_bans_e and _arxdfs:
+                    _ar_tk = [~_d["台番"].apply(int).isin(_ar_sue_bans_e) for _d in _arxdfs]
+                    _arxdis = [_di[_k.values].reset_index(drop=True) for _di, _k in zip(_arxdis, _ar_tk)]
+                    _arxdfs = [_d[_k.values].reset_index(drop=True) for _d, _k in zip(_arxdfs, _ar_tk)]
+                    _arxdis = [_di for _di, _d in zip(_arxdis, _arxdfs) if not _d.empty]
+                    _arxdfs = [_d for _d in _arxdfs if not _d.empty]
                 if _arxdfs and _ardf is not None and _ardr is not None:
                     _arsonp = os.path.join(output_dir, "その他の優秀台ピックアップ.jpg")
                     _arexb  = {it["ban"] for it in result.get("sonota_excellent_list", [])}
@@ -30301,7 +30312,10 @@ def show_auto_article_page() -> None:
                         _arsonp2 = os.path.join(output_dir, "その他の優秀台ピックアップ.jpg")
                         _arexb2  = {it["ban"] for it in result.get("sonota_excellent_list", [])}
                         _arexr2  = _ardf[_ardf["台番"].apply(lambda b: int(b) in _arexb2)].copy().reset_index(drop=True) if _arexb2 else pd.DataFrame()
-                        _ardfs2  = ([_arexr2] if not _arexr2.empty else []) + _arjdfs
+                        # D7：🔄の5台以下→その他と同じく、戻す台の末尾番号の台は入れない
+                        _arjdfs_s = ([_d[~_d["台番"].apply(int).isin(_ar_sue_bans_e).values]
+                                      for _d in _arjdfs] if _ar_sue_bans_e else list(_arjdfs))
+                        _ardfs2  = ([_arexr2] if not _arexr2.empty else []) + _arjdfs_s
                         _arson2  = pd.concat(_ardfs2, ignore_index=True)
                         _arson2  = _arson2.drop_duplicates(subset=["台番"])
                         _arson2  = _arson2.iloc[_arson2["台番"].argsort()].reset_index(drop=True)

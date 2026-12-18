@@ -5266,14 +5266,20 @@ def _wp_section_body() -> None:
     _wp_show_warnings()
 
 
+# トップの「📋 本日の仕事」は専用アプリ work_today へ移行したため非表示（2026-12-18）。
+# 関連コード・work_progress.json は残置。False に戻せば従来どおり再表示される。
+_WP_SECTION_HIDDEN = True
+
+
 def show_store_page() -> None:
     """画面1: 店舗選択"""
     # 本日の仕事：スマホは見出し直下、PC／タブレット（641px以上）は CSS の order で店舗ボタン群の下へ。
-    with st.container(key="wp_section"):
-        try:
-            show_work_progress_section()
-        except Exception as e:   # 本日の仕事の不具合で店舗ボタン等を止めない
-            st.error(f"❌ 本日の仕事を表示できませんでした: {type(e).__name__}")
+    if not _WP_SECTION_HIDDEN:
+        with st.container(key="wp_section"):
+            try:
+                show_work_progress_section()
+            except Exception as e:   # 本日の仕事の不具合で店舗ボタン等を止めない
+                st.error(f"❌ 本日の仕事を表示できませんでした: {type(e).__name__}")
     st.markdown("---")
     _has_other = bool(_other_group_stores(""))
     _has_yg = bool(_other_group_stores(_YG_GROUP))

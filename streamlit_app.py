@@ -13001,14 +13001,100 @@ def _auto_input_keys(store: str) -> list[str]:
     return keys
 
 
+# ── auto_page_inputs.json の再発防止（2026-12-18）──
+# Cloud で同時に保存したとき、書き込み途中（"w" で開いた直後の空ファイル）を別の人が読み、
+# 読めなかった中身を {} として自分の1件だけを書き戻し、ほかのキーが全部消えた（687→13）。
+# ① 読む→更新→書くを鍵の中で1つずつ ② 一時ファイルへ書き切ってから置き換え ③ 読めないときは保存しない。
+# 保存形式（indent=2・ensure_ascii=False・キー・値）と、同じ Excel 名のエントリの更新方法は従来どおり。
+def _auto_inputs_lock():
+    """auto_page_inputs.json の鍵。自動復元・手動復元と同じもの（cloud_backup に置く＝再実行で作り直されない）。"""
+    import cloud_backup as _cbk
+    return _cbk.file_lock(_cbk.AUTO_INPUTS_REL)
+
+
+class _AutoInputsReadError(Exception):
+    """auto_page_inputs.json を読めない（壊れている・辞書でない・読み込みエラー）。空の辞書として扱わない。"""
+
+
+def _read_auto_inputs_strict() -> dict:
+    """ファイルが無いときだけ {}（初回）。読めないときは _AutoInputsReadError。鍵は呼び出し側で持つ。"""
+    if not os.path.exists(_AUTO_INPUTS_JSON):
+        return {}
+    try:
+        with open(_AUTO_INPUTS_JSON, encoding="utf-8") as f:
+            data = json.load(f)
+    except Exception as e:
+        raise _AutoInputsReadError(f"{type(e).__name__}: {e}") from e
+    if not isinstance(data, dict):
+        raise _AutoInputsReadError(f"中身が辞書ではありません（{type(data).__name__}）")
+    return data
+
+
 def _load_auto_inputs_json() -> dict:
-    if os.path.exists(_AUTO_INPUTS_JSON):
+    """表示用の読み込み（保存には使わない。保存は _update_auto_inputs、復元は _restore_auto_inputs が直接読む）。"""
+    with _auto_inputs_lock():
         try:
-            with open(_AUTO_INPUTS_JSON, encoding="utf-8") as f:
-                return json.load(f)
-        except Exception:
-            pass
-    return {}
+            return _read_auto_inputs_strict()
+        except _AutoInputsReadError:
+            return {}
+
+
+def _write_auto_inputs_atomic(data: dict) -> None:
+    """同じフォルダの一時ファイルへ書き切ってから置き換える。失敗したら元のファイルはそのまま（一時ファイルは消す）。
+    書き方（テキストモード "w"・indent=2・ensure_ascii=False）は従来と同じ＝保存形式は変えない。"""
+    import time as _aip_time
+    fd, tmp = tempfile.mkstemp(prefix=".auto_page_inputs.", suffix=".tmp",
+                               dir=os.path.dirname(_AUTO_INPUTS_JSON) or ".")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        # Windows では他の処理（git など）が一瞬開いていると置き換えられないため、少し待って再試行する
+        for _i in range(20):
+            try:
+                os.replace(tmp, _AUTO_INPUTS_JSON)
+                return
+            except PermissionError:
+                if _i == 19:
+                    raise
+                _aip_time.sleep(0.05)
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+
+
+def _notify_auto_inputs_failed(what: str, err) -> None:
+    """保存・読み込みの失敗を利用者へ知らせる（保存済みの内容は変えていない）。"""
+    msg = (f"⚠️ 入力値の保存ファイル（auto_page_inputs.json）の{what}に失敗したため、"
+           f"入力値の保存を中止しました（保存済みの内容は変更していません）。"
+           f"少し待ってから操作し直してください。詳細：{err}")
+    _logging.getLogger(__name__).warning(msg)
+    try:
+        st.warning(msg)
+    except Exception:
+        pass
+
+
+def _update_auto_inputs(excel_name: str, make_entry) -> bool:
+    """鍵の中で「今のファイルを読む → excel_name のエントリだけ make_entry(既存) に置き換える → アトミックに書く」。
+    読めない・書けないときは保存せず（元のファイルを維持）通知して False。"""
+    with _auto_inputs_lock():
+        try:
+            data = _read_auto_inputs_strict()
+        except _AutoInputsReadError as e:
+            _notify_auto_inputs_failed("読み込み", e)
+            return False
+        try:
+            data[excel_name] = make_entry(data.get(excel_name))
+            _write_auto_inputs_atomic(data)
+        except Exception as e:
+            _notify_auto_inputs_failed("書き込み", e)
+            return False
+    return True
 
 
 def _kojin_scope_key(store: str) -> str:
@@ -13090,13 +13176,12 @@ def _save_auto_inputs(store: str, expected_excel: "str | None" = None) -> None:
     if expected_excel is not None and expected_excel != excel_name:
         _restore_auto_inputs(excel_name, store)
         return
-    data = _load_auto_inputs_json()
-    data[excel_name] = _merge_auto_entry(data.get(excel_name), store, excel_name)
-    try:
-        with open(_AUTO_INPUTS_JSON, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
-    except Exception:
-        pass
+    # この Excel の保存値を読めずに入力欄を復元できていないときは保存しない（初期値で保存値を上書きしないため）。
+    # 読めるようになっていればここで保存値を入れ直す（この回は保存しない）
+    if st.session_state.get("_auto_inputs_unread_excel") == excel_name:
+        _restore_auto_inputs(excel_name, store)
+        return
+    _update_auto_inputs(excel_name, lambda _e: _merge_auto_entry(_e, store, excel_name))
     # 永続キー（機種名・台番範囲）を別ファイルにも保存
     _save_persistent_inputs(store)
 
@@ -13104,8 +13189,17 @@ def _save_auto_inputs(store: str, expected_excel: "str | None" = None) -> None:
 def _restore_auto_inputs(excel_name: str, store: str) -> None:
     """JSON から入力値を復元して session_state に反映する。
     保存データにないキーはデフォルト値にリセット（ただし永続キーは別ファイルの値を使う）。
-    永続キーは保存値が空の場合も永続値を優先する。"""
-    saved      = _load_auto_inputs_json().get(excel_name, {})
+    永続キーは保存値が空の場合も永続値を優先する。
+    2026-12-18：ファイルを読めないときは入力欄を変えずに知らせ、その Excel の保存を止める（空として扱わない）。"""
+    try:
+        with _auto_inputs_lock():
+            _all_saved = _read_auto_inputs_strict()
+    except _AutoInputsReadError as e:
+        st.session_state["_auto_inputs_unread_excel"] = excel_name
+        _notify_auto_inputs_failed("読み込み", e)
+        return
+    st.session_state.pop("_auto_inputs_unread_excel", None)
+    saved      = _all_saved.get(excel_name, {})
     persistent = _load_persistent_json().get(store, {})
     pk         = _persistent_keys(store)
     for k in _auto_input_keys(store):
@@ -19478,14 +19572,10 @@ def show_auto_page(with_slump: bool = False) -> None:
             _prev_store = st.session_state.get("_auto_prev_store", store)
             # 同じExcelを取得し直した場合は、値が破棄された状態を保存しない
             if _prev_excel and not (_tb_refetched and _prev_excel == uploaded.name):
-                _cur_save = _load_auto_inputs_json()
-                _cur_save[_prev_excel] = _merge_auto_entry(_cur_save.get(_prev_excel), _prev_store,
-                                                           _prev_excel)
-                try:
-                    with open(_AUTO_INPUTS_JSON, "w", encoding="utf-8") as _sf:
-                        json.dump(_cur_save, _sf, ensure_ascii=False, indent=2)
-                except Exception:
-                    pass
+                # 旧 Excel の保存値を読めていない（_auto_inputs_unread_excel）ときは保存しない
+                if st.session_state.get("_auto_inputs_unread_excel") != _prev_excel:
+                    _update_auto_inputs(_prev_excel,
+                                        lambda _e: _merge_auto_entry(_e, _prev_store, _prev_excel))
             _restore_auto_inputs(uploaded.name, store)
             st.session_state["_auto_prev_excel"] = uploaded.name
             st.session_state["_auto_prev_store"] = store

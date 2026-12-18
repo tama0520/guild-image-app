@@ -721,6 +721,11 @@ class Engine:
             return res
 
     def _write_plan(self, plan: dict, orders: "dict | None" = None) -> list:
+        # 2026-12-18：auto_page_inputs.json を書くときは、アプリの保存と同じ鍵の中で「今の中身を読む→置き換える」
+        with _cb.file_lock(_cb.AUTO_INPUTS_REL if _cb.AUTO_INPUTS_REL in plan else ""):
+            return self._write_plan_unlocked(plan, orders)
+
+    def _write_plan_unlocked(self, plan: dict, orders: "dict | None" = None) -> list:
         jobs = []
         for rel, ops in plan.items():
             cur = read_json(self.base_dir, rel)

@@ -13,6 +13,7 @@
 """
 from __future__ import annotations
 
+import contextlib
 import copy
 import datetime as _dt
 import hashlib
@@ -20,10 +21,23 @@ import io
 import json
 import os
 import re
+import threading
 import zipfile
 
 FORMAT = "guild-cloud-backup"
 VERSION = 1
+
+# 2026-12-18：auto_page_inputs.json の「読む→更新→書く」を同じプロセスの中で1つずつにする鍵。
+# アプリ（streamlit_app.py の保存）・Cloud自動復元（cloud_autosave）・手動復元（apply_restore）が同じ鍵を使う。
+# Streamlit は画面の再実行のたびに streamlit_app.py を読み直すため、鍵は読み直されないこのモジュールに置く。
+# 対象は auto_page_inputs.json だけ（他のファイルには鍵を掛けない）。
+AUTO_INPUTS_REL = "auto_page_inputs.json"
+_AUTO_INPUTS_LOCK = threading.RLock()
+
+
+def file_lock(rel: str):
+    """auto_page_inputs.json なら共有の鍵、それ以外は何もしない文脈を返す（with で使う）。"""
+    return _AUTO_INPUTS_LOCK if rel == AUTO_INPUTS_REL else contextlib.nullcontext()
 
 # 復元できるファイル（Cloud のコンテナ内にしか保存されない）
 DATA_FILES = (
@@ -267,6 +281,13 @@ def plan_restore(base_dir: str, inspected: dict, known: "set | None" = None) -> 
 
 def apply_restore(base_dir: str, inspected: dict, selections: "dict[str, list]",
                   now: "_dt.datetime | None" = None, _fail_on: "str | None" = None) -> dict:
+    """auto_page_inputs.json を含むときは、アプリの保存と同じ鍵の中で「今の中身を読む→置き換える」を行う（2026-12-18）。"""
+    with file_lock(AUTO_INPUTS_REL if AUTO_INPUTS_REL in selections else ""):
+        return _apply_restore_unlocked(base_dir, inspected, selections, now=now, _fail_on=_fail_on)
+
+
+def _apply_restore_unlocked(base_dir: str, inspected: dict, selections: "dict[str, list]",
+                            now: "_dt.datetime | None" = None, _fail_on: "str | None" = None) -> dict:
     """選んだキーだけを今のファイルへ差し込む。selections = {相対パス: [キー, ...]}。
     書く前に変わるファイルの今の中身を退避 ZIP へ保存。途中で失敗したら置き換え済みを元へ戻す。
     戻り値: {"written": [...], "snapshot": 退避ZIPのパス}"""

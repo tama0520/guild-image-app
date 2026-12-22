@@ -10783,24 +10783,35 @@ def load_store_settings(store: str) -> dict:
 
 
 def save_store_settings(store: str, data: dict) -> None:
-    """店舗固有設定を store_settings/<store>.json に保存する。"""
+    """店舗固有設定を store_settings/<store>.json に保存する。
+    2026-12-22：Cloud 自動保存の書き戻し・手動復元と同じ鍵の中で、一時ファイルへ書き切ってから置き換える（形式は従来どおり）。
+    読み→更新→書きの途中で他の保存が入らないよう、通常は _update_store_settings を使う。"""
+    import cloud_backup as _cbk
     os.makedirs(STORE_SETTINGS_DIR, exist_ok=True)
     path = os.path.join(STORE_SETTINGS_DIR, f"{store}.json")
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
+    with _cbk.file_lock(f"store_settings/{store}.json"):
+        _write_json_atomic(path, data)
+
+
+def _update_store_settings(store: str, mutate) -> bool:
+    """2026-12-22：鍵の中で store_settings/<store>.json を読み、mutate(prev) で必要なキーだけ更新してアトミックに書く。
+    読めないときは保存しない（{} から書き直さない）。書けないときは元のファイルを維持する。"""
+    os.makedirs(STORE_SETTINGS_DIR, exist_ok=True)
+    return _update_inputs_json_locked(os.path.join(STORE_SETTINGS_DIR, f"{store}.json"),
+                                      f"store_settings/{store}.json", mutate)
 
 
 def _save_rec_titles(store: str) -> None:
     """タイトル・抽出条件変更時に即JSON保存。他の設定（機種名など）は上書きしない。"""
-    prev = load_store_settings(store)
-    for n in range(1, 7):
-        tk = f"rec_title_{n}_{store}"
-        fk = f"rec_f_{n}_{store}"
-        if tk in st.session_state:
-            prev[f"recommended_title_{n}"]  = st.session_state[tk]
-        if fk in st.session_state:
-            prev[f"recommended_filter_{n}"] = st.session_state[fk]
-    save_store_settings(store, prev)
+    def _mutate(prev):
+        for n in range(1, 7):
+            tk = f"rec_title_{n}_{store}"
+            fk = f"rec_f_{n}_{store}"
+            if tk in st.session_state:
+                prev[f"recommended_title_{n}"]  = st.session_state[tk]
+            if fk in st.session_state:
+                prev[f"recommended_filter_{n}"] = st.session_state[fk]
+    _update_store_settings(store, _mutate)
 
 
 def _save_rec_machines(store: str) -> None:
@@ -10813,25 +10824,25 @@ def _save_rec_machines(store: str) -> None:
     （2026-08-10 に新小岩の⑤が空になった事故）。
     ユーザーが実際に欄を空へ変更した場合はキーが存在するので空文字が保存される。
     _save_rec_titles / _save_rec_enabled / _save_persistent_inputs と同じ方針。"""
-    prev = load_store_settings(store)
-    for n in range(1, 7):
-        _cur = prev.get(f"recommended_machines_{n}", [""] * 9)
-        _vals = []
-        for _i in range(9):
-            _k = f"rec_m{n}_{_i}_{store}"
-            if _k in st.session_state:
-                _vals.append(st.session_state[_k])          # 描画済み → 現在値（空欄も反映）
-            else:
-                _vals.append(_cur[_i] if _i < len(_cur) else "")  # 未描画 → 既存値を維持
-        prev[f"recommended_machines_{n}"] = _vals
-    save_store_settings(store, prev)
+    def _mutate(prev):
+        for n in range(1, 7):
+            _cur = prev.get(f"recommended_machines_{n}", [""] * 9)
+            _vals = []
+            for _i in range(9):
+                _k = f"rec_m{n}_{_i}_{store}"
+                if _k in st.session_state:
+                    _vals.append(st.session_state[_k])          # 描画済み → 現在値（空欄も反映）
+                else:
+                    _vals.append(_cur[_i] if _i < len(_cur) else "")  # 未描画 → 既存値を維持
+            prev[f"recommended_machines_{n}"] = _vals
+    _update_store_settings(store, _mutate)
 
 
 def _save_rec_enabled(store: str) -> None:
     """チェックボックス変更時に即JSON保存。"""
-    prev = load_store_settings(store)
-    prev["rec_enabled"] = bool(st.session_state.get(f"rec_enabled_{store}", False))
-    save_store_settings(store, prev)
+    def _mutate(prev):
+        prev["rec_enabled"] = bool(st.session_state.get(f"rec_enabled_{store}", False))
+    _update_store_settings(store, _mutate)
 
 
 def _save_art_variety(store: str) -> None:
@@ -10842,13 +10853,13 @@ def _save_art_variety(store: str) -> None:
     （article_page_inputs.json の per-Excel 方式＝_save_article_inputs が担当）。
     ★台番範囲は text_input のウィジェットキーにしか値が無い。未描画時に空で潰さない
     よう、キーが存在する時だけ更新する（モードも同様）。"""
-    prev = load_store_settings(store)
-    _k = f"art_variety_range_{store}"
-    if _k in st.session_state:
-        prev["art_variety_range"] = st.session_state[_k]
-    if "art_variety_mode" in st.session_state:
-        prev["art_variety_mode"] = st.session_state["art_variety_mode"]
-    save_store_settings(store, prev)
+    def _mutate(prev):
+        _k = f"art_variety_range_{store}"
+        if _k in st.session_state:
+            prev["art_variety_range"] = st.session_state[_k]
+        if "art_variety_mode" in st.session_state:
+            prev["art_variety_mode"] = st.session_state["art_variety_mode"]
+    _update_store_settings(store, _mutate)
 
 
 # ── 自動処理ページ入力値の永続化 ──────────────────────────────────────────────
@@ -13695,28 +13706,28 @@ def _save_art_osusume(store: str) -> None:
     これにより「1枠クリア」「タイトル削除」が最新設定として保存され、
     日付を変えても古い値が復活しない。
     """
-    _prev = load_store_settings(store)
-    _cur = _art_osu_settings(store)          # 既存保存値（枠数そろえ済み）
-    _titles, _machines, _filters = [], [], []
-    for _n in range(_ART_OSUSUME_BLOCKS):
-        _tk = _art_osu_title_key(store, _n)
-        _titles.append(st.session_state[_tk] if _tk in st.session_state
-                       else _cur["titles"][_n])
-        _row = []
-        for _i in range(_art_osusume_per_block(store, _n)):
-            _mk = _art_osu_mac_key(store, _n, _i)
-            _row.append(st.session_state[_mk] if _mk in st.session_state
-                        else _cur["machines"][_n][_i])
-        _machines.append(_row)
-        _fk = _art_osu_fsess_key(store, _n)
-        _fv = st.session_state.get(_fk) if _fk in st.session_state else _cur["filters"][_n]
-        _filters.append(_fv if (_fv in _ART_OSU_F_OPTS
-                                or (_fv == _ART_KB_OSU_F_NONE and _art_kb_ui(store)))
-                        else _ART_OSU_F_DEFAULT)
-    _prev[_ART_OSU_TITLES_KEY]   = _titles
-    _prev[_ART_OSU_MACHINES_KEY] = _machines
-    _prev[_ART_OSU_FILTERS_KEY]  = _filters
-    save_store_settings(store, _prev)
+    def _mutate(_prev):
+        _cur = _art_osu_settings(store)          # 既存保存値（枠数そろえ済み）
+        _titles, _machines, _filters = [], [], []
+        for _n in range(_ART_OSUSUME_BLOCKS):
+            _tk = _art_osu_title_key(store, _n)
+            _titles.append(st.session_state[_tk] if _tk in st.session_state
+                           else _cur["titles"][_n])
+            _row = []
+            for _i in range(_art_osusume_per_block(store, _n)):
+                _mk = _art_osu_mac_key(store, _n, _i)
+                _row.append(st.session_state[_mk] if _mk in st.session_state
+                            else _cur["machines"][_n][_i])
+            _machines.append(_row)
+            _fk = _art_osu_fsess_key(store, _n)
+            _fv = st.session_state.get(_fk) if _fk in st.session_state else _cur["filters"][_n]
+            _filters.append(_fv if (_fv in _ART_OSU_F_OPTS
+                                    or (_fv == _ART_KB_OSU_F_NONE and _art_kb_ui(store)))
+                            else _ART_OSU_F_DEFAULT)
+        _prev[_ART_OSU_TITLES_KEY]   = _titles
+        _prev[_ART_OSU_MACHINES_KEY] = _machines
+        _prev[_ART_OSU_FILTERS_KEY]  = _filters
+    _update_store_settings(store, _mutate)
 
 
 # ⑤は **1ブロック＝1画像**（1機種1画像ではない）。ファイル名はブロック番号固定で、
@@ -23626,35 +23637,35 @@ def show_auto_page(with_slump: bool = False) -> None:
             st.stop()
         # オススメ機種設定をJSON保存（次回起動時に復元する）
         if _rec_pickup_on(store) and not _slv_dry and not _mshino_ui:
-            _s = load_store_settings(store)
-            _s["rec_enabled"] = bool(st.session_state.get(f"rec_enabled_{store}", False))
-            if recommended_blocks and _mk_ui:
-                # モグ玄・新宿歌舞伎町のスランプ付き：⑤は画面のブロック1・6欄だけを保存する。
-                # タイトル・抽出条件・7〜9欄・ブロック2〜6の保存値は変えない（配列は9欄のまま）
-                _cur_m = list(_s.get("recommended_machines_1", [""] * 9))
-                _new_m = list(recommended_blocks[0]["machines"])
-                for _mi in range(len(_new_m)):
-                    if f"rec_m1_{_mi}_{store}" in st.session_state:
-                        while len(_cur_m) <= _mi:
-                            _cur_m.append("")
-                        _cur_m[_mi] = _new_m[_mi]
-                _s["recommended_machines_1"] = _cur_m
-            elif recommended_blocks:
-                for _bi, _bk in enumerate(["1","2","3","4","5","6"]):
-                    _s[f"recommended_title_{_bk}"]    = recommended_blocks[_bi]["title"]
-                    # 機種名は _save_rec_machines() と同じ方針:
-                    # ウィジェットが描画済み（キーあり）→ 現在値（空欄も意図的クリアとして保存）
-                    # 未描画（キーなし）→ store_settings の既存値を維持し空で潰さない
-                    _cur_m = _s.get(f"recommended_machines_{_bk}", [""] * 9)
-                    _new_m = list(recommended_blocks[_bi]["machines"])
+            def _mutate_rec(_s):
+                _s["rec_enabled"] = bool(st.session_state.get(f"rec_enabled_{store}", False))
+                if recommended_blocks and _mk_ui:
+                    # モグ玄・新宿歌舞伎町のスランプ付き：⑤は画面のブロック1・6欄だけを保存する。
+                    # タイトル・抽出条件・7〜9欄・ブロック2〜6の保存値は変えない（配列は9欄のまま）
+                    _cur_m = list(_s.get("recommended_machines_1", [""] * 9))
+                    _new_m = list(recommended_blocks[0]["machines"])
                     for _mi in range(len(_new_m)):
-                        if f"rec_m{_bk}_{_mi}_{store}" not in st.session_state:
-                            _new_m[_mi] = _cur_m[_mi] if _mi < len(_cur_m) else ""
-                    _s[f"recommended_machines_{_bk}"] = _new_m
-                    _fk = f"rec_f_{_bk}_{store}"
-                    if _fk in st.session_state:
-                        _s[f"recommended_filter_{_bk}"] = st.session_state[_fk]
-            save_store_settings(store, _s)
+                        if f"rec_m1_{_mi}_{store}" in st.session_state:
+                            while len(_cur_m) <= _mi:
+                                _cur_m.append("")
+                            _cur_m[_mi] = _new_m[_mi]
+                    _s["recommended_machines_1"] = _cur_m
+                elif recommended_blocks:
+                    for _bi, _bk in enumerate(["1","2","3","4","5","6"]):
+                        _s[f"recommended_title_{_bk}"]    = recommended_blocks[_bi]["title"]
+                        # 機種名は _save_rec_machines() と同じ方針:
+                        # ウィジェットが描画済み（キーあり）→ 現在値（空欄も意図的クリアとして保存）
+                        # 未描画（キーなし）→ store_settings の既存値を維持し空で潰さない
+                        _cur_m = _s.get(f"recommended_machines_{_bk}", [""] * 9)
+                        _new_m = list(recommended_blocks[_bi]["machines"])
+                        for _mi in range(len(_new_m)):
+                            if f"rec_m{_bk}_{_mi}_{store}" not in st.session_state:
+                                _new_m[_mi] = _cur_m[_mi] if _mi < len(_cur_m) else ""
+                        _s[f"recommended_machines_{_bk}"] = _new_m
+                        _fk = f"rec_f_{_bk}_{store}"
+                        if _fk in st.session_state:
+                            _s[f"recommended_filter_{_bk}"] = st.session_state[_fk]
+            _update_store_settings(store, _mutate_rec)
 
         stem     = os.path.splitext(uploaded.name)[0]
         dir_stem = stem.replace("_20S", "")

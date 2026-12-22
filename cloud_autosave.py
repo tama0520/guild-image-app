@@ -49,7 +49,8 @@ DELETE_GUARD_RATIO = 0.5
 PROTECT_CONFIRM_SEC = 30.0       # 書き戻しの前に、HEAD に戻った状態が続いていることを確かめる最短時間
 PROTECT_NOTICE_SEC = 120.0       # これより長く保護が続いたら管理者へ知らせる
 
-# 自動保存の対象（2026-12-10 確定案）：この5ファイルだけ。store_settings/*.json は S00864（正データは GitHub）のため対象外
+# 自動保存の対象（2026-12-10 確定案）：この5ファイル。
+# 2026-12-22：store_settings 直下の店舗ごとの JSON（_ で始まる店舗一覧は除く）も対象に加えた（is_store_rel）
 TARGET_FILES = (
     "auto_page_inputs.json",
     "auto_page_persistent_inputs.json",
@@ -87,14 +88,34 @@ def conflict_path(rel: str, key: str, blob: str) -> str:
     return f"{PREFIX}/c/" + hashlib.sha256((rel + "\0" + key + "\0" + blob).encode("utf-8")).hexdigest() + ".json"
 
 
+def is_store_rel(rel) -> bool:
+    """store_settings 直下の店舗ごとの設定（store_settings/<店舗>.json）。店舗一覧（_*.json）・下のフォルダ・不正な名前は除く。"""
+    if not isinstance(rel, str):
+        return False
+    parts = rel.split("/")
+    return len(parts) == 2 and parts[0] == _cb.STORE_DIR and _cb._is_store_data_name(parts[1])
+
+
 def is_tracked_rel(rel: str) -> bool:
     if not isinstance(rel, str):
         return False
-    return rel in TARGET_FILES
+    return rel in TARGET_FILES or is_store_rel(rel)
+
+
+def store_files(base_dir: str) -> list:
+    sd = os.path.join(base_dir, _cb.STORE_DIR)
+    if not os.path.isdir(sd):
+        return []
+    out = []
+    for fn in sorted(os.listdir(sd)):
+        rel = f"{_cb.STORE_DIR}/{fn}"
+        if is_store_rel(rel) and os.path.isfile(os.path.join(sd, fn)):
+            out.append(rel)
+    return out
 
 
 def tracked_files(base_dir: str) -> list:
-    return [r for r in TARGET_FILES if os.path.isfile(os.path.join(base_dir, r))]
+    return [r for r in TARGET_FILES if os.path.isfile(os.path.join(base_dir, r))] + store_files(base_dir)
 
 
 BROKEN = object()
@@ -360,8 +381,15 @@ class GitHubMainBase:
     def prepare(self) -> None:
         root = self._get(f"/git/trees/{self.ref}")
         self.commit = root.get("sha")
-        # 対象はすべてリポジトリ直下（layouts.json は main に無い）＝ store_settings の下は読まない
+        # 対象はリポジトリ直下（layouts.json は main に無い）と store_settings 直下（2026-12-22）
         self._map = {e["path"]: e["sha"] for e in root.get("tree", []) if e.get("type") == "blob"}
+        for e in root.get("tree", []):
+            if e.get("type") == "tree" and e.get("path") == _cb.STORE_DIR:
+                sub = self._get(f"/git/trees/{e['sha']}")
+                for s in sub.get("tree", []):
+                    rel = f"{_cb.STORE_DIR}/{s.get('path')}"
+                    if s.get("type") == "blob" and is_store_rel(rel):
+                        self._map[rel] = s["sha"]
 
     def load(self, rel: str, local_bytes):
         sha = self._map.get(rel)

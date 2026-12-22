@@ -37,14 +37,24 @@ _AUTO_INPUTS_LOCK = threading.RLock()
 LOCKED_RELS = frozenset({AUTO_INPUTS_REL, "auto_page_persistent_inputs.json", "article_page_inputs.json"})
 
 
+def is_locked_rel(rel) -> bool:
+    """共有の鍵を使うファイルか。2026-12-22：store_settings 直下の店舗ごとの設定（_ で始まる店舗一覧は除く）も対象。"""
+    if rel in LOCKED_RELS:
+        return True
+    if not isinstance(rel, str):
+        return False
+    parts = rel.split("/")
+    return len(parts) == 2 and parts[0] == STORE_DIR and _is_store_data_name(parts[1])
+
+
 def file_lock(rel: str):
-    """LOCKED_RELS のファイルなら共有の鍵、それ以外は何もしない文脈を返す（with で使う）。"""
-    return _AUTO_INPUTS_LOCK if rel in LOCKED_RELS else contextlib.nullcontext()
+    """鍵の対象（is_locked_rel）なら共有の鍵、それ以外は何もしない文脈を返す（with で使う）。"""
+    return _AUTO_INPUTS_LOCK if is_locked_rel(rel) else contextlib.nullcontext()
 
 
 def files_lock(rels):
-    """複数ファイルをまとめて書くとき：1つでも LOCKED_RELS に入っていれば共有の鍵。"""
-    return _AUTO_INPUTS_LOCK if any(r in LOCKED_RELS for r in rels) else contextlib.nullcontext()
+    """複数ファイルをまとめて書くとき：1つでも鍵の対象に入っていれば共有の鍵。"""
+    return _AUTO_INPUTS_LOCK if any(is_locked_rel(r) for r in rels) else contextlib.nullcontext()
 
 # 復元できるファイル（Cloud のコンテナ内にしか保存されない）
 DATA_FILES = (

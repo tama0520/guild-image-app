@@ -45,6 +45,9 @@ MAX_META_BYTES = 20 * 1024 * 1024
 MAX_ENTRY_BYTES = _cb.MAX_ENTRY_BYTES
 DELETE_GUARD_MIN_KEYS = 5
 DELETE_GUARD_RATIO = 0.5
+# 2026-12-22（A2）：main の更新で作業ツリーが HEAD に戻ったときの保存済みキーの保護
+PROTECT_CONFIRM_SEC = 30.0       # 書き戻しの前に、HEAD に戻った状態が続いていることを確かめる最短時間
+PROTECT_NOTICE_SEC = 120.0       # これより長く保護が続いたら管理者へ知らせる
 
 # 自動保存の対象（2026-12-10 確定案）：この5ファイルだけ。store_settings/*.json は S00864（正データは GitHub）のため対象外
 TARGET_FILES = (
@@ -402,7 +405,8 @@ class ChainBase:
 class Engine:
     def __init__(self, base_dir: str, remote, *, base_provider=None, clock=time.time,
                  instance_id: "str | None" = None, started_at: "float | None" = None,
-                 quiet_sec: float = 3.0, min_interval: float = 10.0, max_retry: int = 3):
+                 quiet_sec: float = 3.0, min_interval: float = 10.0, max_retry: int = 3,
+                 head_reader=None, confirm_sec: float = PROTECT_CONFIRM_SEC):
         self.base_dir = base_dir
         self.remote = remote
         self.base_provider = base_provider
@@ -432,6 +436,10 @@ class Engine:
         self._last_attempt = -1e18
         self._backoff = 0.0
         self._dirty = False
+        # A2：{(rel, key): {"since", "kind": "revert"|"unknown", "head", "seen"}} 保存済みの値を残しているキー
+        self._protect: dict = {}
+        self._head_reader = head_reader or self._git_head_reader
+        self.confirm_sec = confirm_sec
 
     # 状態 --------------------------------------------------------------
     def _warn(self, msg: str) -> None:
@@ -459,6 +467,10 @@ class Engine:
                      base_source=self.base_source, first_run=copy.deepcopy(self.first_run),
                      conflicts=[{"file": r, "key": k, **{x: i.get(x) for x in ("detected_at", "remote_commit", "reason")}}
                                 for r, ks in self.conflicts.items() for k, i in ks.items()])
+            now = self.clock()
+            s["protected"] = [{"file": r, "key": k, "kind": p["kind"], "since": p["since"]}
+                              for (r, k), p in self._protect.items()]
+            s["protected_long"] = any(now - p["since"] >= PROTECT_NOTICE_SEC for p in self._protect.values())
             return s
 
     # 起動時 ------------------------------------------------------------
@@ -720,17 +732,29 @@ class Engine:
             self._dirty = True
             return res
 
-    def _write_plan(self, plan: dict, orders: "dict | None" = None) -> list:
+    def _write_plan(self, plan: dict, orders: "dict | None" = None, expect: "dict | None" = None) -> list:
         # 2026-12-18：auto_page_inputs.json を書くときは、アプリの保存と同じ鍵の中で「今の中身を読む→置き換える」
-        with _cb.file_lock(_cb.AUTO_INPUTS_REL if _cb.AUTO_INPUTS_REL in plan else ""):
-            return self._write_plan_unlocked(plan, orders)
+        with _cb.files_lock(plan):
+            return self._write_plan_unlocked(plan, orders, expect)
 
-    def _write_plan_unlocked(self, plan: dict, orders: "dict | None" = None) -> list:
+    def _write_plan_unlocked(self, plan: dict, orders: "dict | None" = None, expect: "dict | None" = None) -> list:
         jobs = []
+        raw: dict = {}
         for rel, ops in plan.items():
+            if expect is not None:
+                _p = os.path.join(self.base_dir, rel)
+                raw[rel] = open(_p, "rb").read() if os.path.isfile(_p) else None
             cur = read_json(self.base_dir, rel)
             if cur is BROKEN:
                 raise ValueError(f"今のファイルが読めません：{rel}")
+            if expect is not None:
+                # A2：判定したときの値のままのキーだけ書く（その後に入力された値は古い値で上書きしない）
+                ex = expect.get(rel) or {}
+                ops = {k: o for k, o in ops.items()
+                       if (git_blob_sha(entry_bytes(rel, k, cur[k])) if isinstance(cur, dict) and k in cur else None)
+                       == ex.get(k, "-")}
+                if not ops:
+                    continue
             merged = copy.deepcopy(cur or {})
             for k, (op, v) in ops.items():
                 if op == "del":
@@ -767,6 +791,10 @@ class Engine:
             done = []
             try:
                 for rel, tp in tmps:
+                    if expect is not None:
+                        _p = os.path.join(self.base_dir, rel)
+                        if (open(_p, "rb").read() if os.path.isfile(_p) else None) != raw.get(rel):
+                            continue                           # A2：読んだ後にファイルが変わった：書かない
                     os.replace(tp, os.path.join(self.base_dir, rel))
                     done.append(rel)
             except Exception:
@@ -784,7 +812,7 @@ class Engine:
             for _r, tp in tmps:
                 if os.path.exists(tp):
                     os.remove(tp)
-        return [r for r, _ in jobs]
+        return done if expect is not None else [r for r, _ in jobs]
 
     # 保存 --------------------------------------------------------------
     def build_files(self, record: bool = True) -> "tuple[dict, dict]":
@@ -842,9 +870,154 @@ class Engine:
             for (r2, k2), ad in self.adopted.items():
                 if r2 == rel and k2 not in keys and k2 not in cur_obj and k2 not in base:
                     keys[k2] = ad
+            self._guard_lost(rel, cur_obj, prev, keys, record)
             if keys:
                 files[rel] = {"keys": keys, "order": list(cur_obj)}
         return files, contents
+
+    # A2：保存済みキーの保護 -------------------------------------------------
+    def _git_head_reader(self, rel: str):
+        """(HEAD の commit, HEAD のファイルの中身 or None)。読めない・途中で HEAD が変わったら BaseUnavailable。"""
+        def g(*a):
+            r = subprocess.run(["git", "-C", self.base_dir, *a], capture_output=True, timeout=10)
+            if r.returncode != 0:
+                raise BaseUnavailable("git が使えません")
+            return r.stdout
+        c1 = g("rev-parse", "HEAD").decode().strip()
+        b = g("cat-file", "blob", f"{c1}:{rel}") if g("ls-tree", "-z", c1, "--", rel) else None
+        if g("rev-parse", "HEAD").decode().strip() != c1:
+            raise BaseUnavailable("HEAD が途中で変わりました")
+        return c1, b
+
+    def _head_state(self, rel: str):
+        """(commit, {key: blob})。判定できないときは (None, None)。"""
+        try:
+            commit, b = self._head_reader(rel)
+        except Exception:
+            return None, None
+        if b is None:
+            return commit, {}
+        obj = parse_obj(b)
+        if obj is BROKEN:
+            return None, None
+        return commit, key_blobs(rel, obj)
+
+    def _keep_as_conflict(self, rel: str, k: str, info: dict, reason: str) -> None:
+        """保存済みの値を既存の「競合」として残す（管理者が選ぶまで消さない）。"""
+        if not info or info.get("blob") is None or k in (self.conflicts.get(rel) or {}):
+            return
+        self.conflicts.setdefault(rel, {})[k] = {
+            "blob": info["blob"], "sha256": info.get("sha256"), "base": info.get("base"),
+            "path": conflict_path(rel, k, info["blob"]), "detected_at": _now_iso(),
+            "remote_commit": self.remote_head, "reason": reason}
+        self._warn(f"{reason}：{rel} / {k}")
+
+    def _guard_lost(self, rel: str, cur_obj: dict, prev, keys: dict, record: bool) -> None:
+        """保存済みのキーの値が目録から外れる・変わるとき、その原因が「作業ツリーが main の HEAD に戻った」形なら
+        （または HEAD を判定できないなら）保存済みの値を目録に残す（keys へ戻す）。それ以外は従来どおり。"""
+        pk = ((prev or {}).get("keys") or {})
+        # 外れる（消えた・base の値に戻った）または値が変わる、保存済みのキー
+        lost = [k for k, i in pk.items()
+                if i.get("blob") is not None and (keys.get(k) or {}).get("blob") != i["blob"]]
+        now = self.clock()
+        mine = {k for r, k in self._protect if r == rel and k in lost}   # まだ保護が必要なキー
+        if record:
+            # 保護していたキーの値が保存値へ戻った：保護を外す
+            for k in [k for r, k in list(self._protect) if r == rel and k not in lost]:
+                self._protect.pop((rel, k), None)
+        if not lost:
+            return
+        commit, head = self._head_state(rel)
+
+        def cb(k):
+            return git_blob_sha(entry_bytes(rel, k, cur_obj[k])) if k in cur_obj else None
+        if head is None:
+            protect = {k: "unknown" for k in lost}         # 判定できない：外さずに次回もう一度判断する
+        else:
+            cand = [k for k in lost if cb(k) == head.get(k)]   # 今の値が HEAD の値と同じ（HEAD に戻った形）
+            # 1キーだけ HEAD の値になり、HEAD と違う保存値を持つ他のキーが保存値のまま＝利用者の正当な変更とみなす。
+            # 2キー以上が同時に HEAD の値になった（部分的な巻き戻りを含む）・保護中のファイル・他に保存値が残っていない
+            # ときは保護する
+            holds = any(cb(k) == i["blob"] for k, i in pk.items()
+                        if i.get("blob") is not None and i["blob"] != head.get(k))
+            protect = {k: "revert" for k in cand} if (mine or not holds or len(cand) >= 2) else {}
+        # 保存値を既に競合として保管したキーは、今の値で保存してよい（保存値は競合側に残る）
+        kept = self.conflicts.get(rel) or {}
+        protect = {k: v for k, v in protect.items() if (kept.get(k) or {}).get("blob") != pk[k]["blob"]}
+        for k in lost:
+            if k not in protect:
+                if record and (rel, k) in self._protect:
+                    # 保護中に新しい値が入力された：新しい値を保存し、以前の保存値は競合として残す
+                    self._protect.pop((rel, k), None)
+                    self._keep_as_conflict(rel, k, pk[k], "保護中に新しい値が入力されたため新しい値を保存し、以前の保存値を保管")
+                continue
+            keys[k] = pk[k]                                 # 保存済みの値を残す
+            if record:
+                p = self._protect.get((rel, k))
+                if p is None:
+                    self._protect[(rel, k)] = {"since": now, "kind": protect[k], "head": commit, "seen": 1}
+                    self._warn(("main の内容に戻ったため、保存済みの値を残しました（自動で確認します）"
+                                if protect[k] == "revert" else
+                                "HEAD を判定できないため、保存済みの値を残しました（次回もう一度判断します）")
+                               + f"：{rel} / {k}")
+                elif p["kind"] != protect[k] or p["head"] != commit:
+                    p.update(kind=protect[k], head=commit, since=now, seen=1)
+                else:
+                    p["seen"] += 1
+
+    def _heal(self) -> list:
+        """HEAD に戻った状態が続いているキーだけ、保存値をファイルへ書き戻す（起動時の復元と同じ判定）。
+        直前に 保存先の HEAD・git の HEAD・ファイルの今の値 を確かめ、変わっていれば書かない。"""
+        now = self.clock()
+        due = [x for x, p in self._protect.items()
+               if p["kind"] == "revert" and p["seen"] >= 2 and now - p["since"] >= self.confirm_sec]
+        if not due:
+            return []
+        try:
+            if self.remote.head() != self.remote_head:
+                return []                                   # 他のプロセスが保存した：先に保存処理で取り込む
+        except RemoteError:
+            return []
+        plan, expect, orders = {}, {}, {}
+        for rel in sorted({r for r, _k in due}):
+            commit, head = self._head_state(rel)
+            cur = read_json(self.base_dir, rel)
+            fent = self.remote_files.get(rel) or {}
+            if head is None or cur is BROKEN:
+                continue
+            cur = cur or {}
+            for r, k in due:
+                if r != rel:
+                    continue
+                p, info = self._protect[(r, k)], (fent.get("keys") or {}).get(k)
+                if commit != p["head"]:
+                    p.update(head=commit, since=now, seen=1)        # HEAD が変わった：判断し直す
+                    continue
+                c = git_blob_sha(entry_bytes(rel, k, cur[k])) if k in cur else None
+                if not info or info.get("blob") is None or c != head.get(k):
+                    continue                                   # 入力値が変わった：次の保存で判断する
+                if head.get(k) != info.get("base"):
+                    self._keep_as_conflict(rel, k, info, "main の値が変わっていたため書き戻さず、保存値を保管")
+                    self._protect.pop((r, k), None)
+                    continue
+                plan.setdefault(rel, {})[k] = ("set", self._load_value(rel, k, info))
+                expect.setdefault(rel, {})[k] = c
+            if rel in plan:
+                orders[rel] = fent.get("order")
+        if not plan:
+            return []
+        try:
+            if self.remote.head() != self.remote_head:
+                return []
+        except RemoteError:
+            return []
+        written = self._write_plan(plan, orders, expect=expect)
+        for rel in written:
+            self._warn(f"main の内容に戻っていたため、保存値を書き戻しました：{rel} {len(plan[rel])}キー")
+        if written:
+            self._sig = None
+            self._dirty = True
+        return written
 
     def _merge_remote(self, rfiles: dict, rconf: dict, rhead: str) -> list:
         """競合（早送り不可）時：他プロセスが保存した変更を取り込む。別キーは取り込み、同じキーは競合として残す。"""
@@ -996,7 +1169,8 @@ class Engine:
                 b = (self.remote_files.get(rel) or {}).get("keys", {})
                 n += sum(1 for k in set(a) | set(b) if a.get(k) != b.get(k))
             n += 0 if self.conflicts == self.remote_conflicts else 1
-            return {"pending_keys": n, "last_change_ago": (round(self.clock() - self._last_change, 1)
+            n += len(self._protect)                         # A2：保存値を残しているキー（送れていない変更として数える）
+            return {"pending_keys": n, "protected_keys": len(self._protect), "last_change_ago": (round(self.clock() - self._last_change, 1)
                                                            if self._last_change else None)}
 
     def resolve_conflict(self, rel: str, key: str, choice: str) -> dict:
@@ -1063,6 +1237,13 @@ class Engine:
                         self._backoff = min(600.0, (self._backoff * 2) or 60.0)
                     return {"restore": r}
                 return None
+            if self._protect:
+                try:
+                    self._heal()
+                except Exception as e:
+                    self._warn("書き戻しに失敗しました（ファイルは変えていません）：" + _scrub(e))
+                if str(self.status.get("state", "")).startswith("有効"):
+                    self.status["state"] = f"有効（保護中 {len(self._protect)} キー）" if self._protect else "有効"
             sig = file_signature(self.base_dir, tracked_files(self.base_dir))
             if sig != self._sig:
                 self._sig = sig
@@ -1173,7 +1354,7 @@ def needs_attention() -> bool:
     s = status()
     fr = s.get("first_run") or {}
     # 初回保存は数秒〜十数秒かかるので「待ち」の間は知らせない（失敗・保留になったときだけ）
-    return bool(s.get("halted") or s.get("conflicts") or s.get("last_error")
+    return bool(s.get("halted") or s.get("conflicts") or s.get("last_error") or s.get("protected_long")
                 or (fr and not fr.get("verified") and "失敗" in str(fr.get("state"))))
 
 

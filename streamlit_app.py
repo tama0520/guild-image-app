@@ -10921,23 +10921,84 @@ def _load_persistent_json() -> dict:
     return {}
 
 
+# ── 2026-12-22：auto_page_persistent_inputs.json・article_page_inputs.json の保存も
+#    auto_page_inputs.json（12/18）と同じ方式にする：同じ鍵の中で今のファイルを読む→必要なキーだけ更新→
+#    一時ファイルへ書き切ってから置き換え。読めないときは保存しない（{} から書き直さない）。保存形式は従来どおり。
+def _write_json_atomic(path: str, data: dict) -> None:
+    """_write_auto_inputs_atomic と同じ書き方（テキストモード "w"・indent=2・ensure_ascii=False）で、
+    同じフォルダの一時ファイルへ書き切ってから置き換える。失敗したら元のファイルはそのまま。"""
+    import time as _wj_time
+    _stem = os.path.splitext(os.path.basename(path))[0]
+    fd, tmp = tempfile.mkstemp(prefix=f".{_stem}.", suffix=".tmp", dir=os.path.dirname(path) or ".")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        for _i in range(20):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError:
+                if _i == 19:
+                    raise
+                _wj_time.sleep(0.05)
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+
+
+def _update_inputs_json_locked(path: str, rel: str, mutate) -> bool:
+    """鍵の中で「今のファイルを読む → mutate(data) で必要なキーだけ更新 → アトミックに書く」。
+    mutate が False を返したら書かない。読めない・書けないときは保存せず（元のファイルを維持）通知して False。"""
+    import cloud_backup as _cbk
+    _fname = os.path.basename(path)
+    with _cbk.file_lock(rel):
+        data: dict = {}
+        if os.path.exists(path):
+            try:
+                with open(path, encoding="utf-8") as f:
+                    data = json.load(f)
+                if not isinstance(data, dict):
+                    raise ValueError(f"中身が辞書ではありません（{type(data).__name__}）")
+            except Exception as e:
+                _logging.getLogger(__name__).warning(f"{_fname} の読み込みに失敗したため保存を中止：{e}")
+                try:
+                    st.warning(f"⚠️ 入力値の保存ファイル（{_fname}）を読めないため、入力値の保存を中止しました"
+                               f"（保存済みの内容は変更していません）。少し待ってから操作し直してください。")
+                except Exception:
+                    pass
+                return False
+        try:
+            if mutate(data) is False:
+                return True
+            _write_json_atomic(path, data)
+        except Exception as e:
+            _logging.getLogger(__name__).warning(f"{_fname} の書き込みに失敗（元のファイルは維持）：{e}")
+            return False
+    return True
+
+
 def _save_persistent_inputs(store: str) -> None:
     """永続キーを別ファイルに保存（Excelファイル名に依存しない）。
-    ウィジェット未描画（session_stateにない）のキーは既存値を維持する。"""
+    ウィジェット未描画（session_stateにない）のキーは既存値を維持する。
+    2026-12-22：鍵の中で今のファイルを読んで、この店舗のキーだけ更新する（_update_inputs_json_locked）。"""
     pk   = _persistent_keys(store)
-    data = _load_persistent_json()
-    merged = dict(data.get(store, {}))  # 既存値をベースに
-    for k in pk:
-        if k in st.session_state and st.session_state[k]:
-            merged[k] = st.session_state[k]  # 描画済み・非空 → 上書き
-        # 未描画 or 空 → 既存値をそのまま維持（消さない）
-    if merged:
+
+    def _mutate(data: dict):
+        merged = dict(data.get(store, {}))  # 既存値をベースに
+        for k in pk:
+            if k in st.session_state and st.session_state[k]:
+                merged[k] = st.session_state[k]  # 描画済み・非空 → 上書き
+            # 未描画 or 空 → 既存値をそのまま維持（消さない）
+        if not merged:
+            return False
         data[store] = merged
-        try:
-            with open(_AUTO_PERSISTENT_JSON, "w", encoding="utf-8") as f:
-                json.dump(data, f, ensure_ascii=False, indent=2)
-        except Exception:
-            pass
+        return True
+    _update_inputs_json_locked(_AUTO_PERSISTENT_JSON, "auto_page_persistent_inputs.json", _mutate)
 
 
 _KOJIN_PICK_COUNT = 3
@@ -15351,19 +15412,18 @@ def _save_article_inputs(store: str, skip_kojin: bool = False) -> None:
     if st.session_state.get("_art_restored_excel") != excel_name:
         return
     _skip_kojin = skip_kojin or not bool(st.session_state.get("art_kojin_enabled", False))
-    data = _load_article_inputs_json()
-    _entry = dict(data.get(excel_name) or {})
-    for k in _article_input_keys(store):
-        if _skip_kojin and (k.startswith("art_kojin_z_") or k.startswith("art_kojin_y_")):
-            continue
-        if k in st.session_state:
-            _entry[k] = st.session_state[k]
-    data[excel_name] = _entry
-    try:
-        with open(_ARTICLE_INPUTS_JSON, "w", encoding="utf-8") as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
-    except Exception:
-        pass
+
+    # 2026-12-22：鍵の中で今のファイルを読んで、この Excel のエントリだけ更新する（_update_inputs_json_locked）
+    def _mutate(data: dict):
+        _entry = dict(data.get(excel_name) or {})
+        for k in _article_input_keys(store):
+            if _skip_kojin and (k.startswith("art_kojin_z_") or k.startswith("art_kojin_y_")):
+                continue
+            if k in st.session_state:
+                _entry[k] = st.session_state[k]
+        data[excel_name] = _entry
+        return True
+    _update_inputs_json_locked(_ARTICLE_INPUTS_JSON, "article_page_inputs.json", _mutate)
 
 
 # ── 記事用ポスター（高田馬場）: 日付別に元画像を保持する ────────────────

@@ -468,6 +468,7 @@ class Engine:
         self._protect: dict = {}
         self._head_reader = head_reader or self._git_head_reader
         self.confirm_sec = confirm_sec
+        self._heal_at: "float | None" = None      # 書き戻しを最後に試した時刻（保存先への問い合わせを confirm_sec に1回までにする）
 
     # 状態 --------------------------------------------------------------
     def _warn(self, msg: str) -> None:
@@ -999,8 +1000,9 @@ class Engine:
         now = self.clock()
         due = [x for x, p in self._protect.items()
                if p["kind"] == "revert" and p["seen"] >= 2 and now - p["since"] >= self.confirm_sec]
-        if not due:
+        if not due or (self._heal_at is not None and now - self._heal_at < self.confirm_sec):
             return []
+        self._heal_at = now
         try:
             if self.remote.head() != self.remote_head:
                 return []                                   # 他のプロセスが保存した：先に保存処理で取り込む
@@ -1027,6 +1029,7 @@ class Engine:
                 if head.get(k) != info.get("base"):
                     self._keep_as_conflict(rel, k, info, "main の値が変わっていたため書き戻さず、保存値を保管")
                     self._protect.pop((r, k), None)
+                    self._dirty = True                         # 競合の記録を次の定期処理で保存先へ送る
                     continue
                 plan.setdefault(rel, {})[k] = ("set", self._load_value(rel, k, info))
                 expect.setdefault(rel, {})[k] = c
@@ -1272,6 +1275,11 @@ class Engine:
                     self._warn("書き戻しに失敗しました（ファイルは変えていません）：" + _scrub(e))
                 if str(self.status.get("state", "")).startswith("有効"):
                     self.status["state"] = f"有効（保護中 {len(self._protect)} キー）" if self._protect else "有効"
+                # 確認が済んでいない保護キーがある間は、入力や保存の操作が無くても confirm_sec ごとに判断し直す
+                # （保存が成功すると _dirty が下り、2回目の確認が来ないまま書き戻しが止まっていた）
+                if now - self._last_attempt >= self.confirm_sec \
+                        and any(p["kind"] != "revert" or p["seen"] < 2 for p in self._protect.values()):
+                    self._dirty = True
             sig = file_signature(self.base_dir, tracked_files(self.base_dir))
             if sig != self._sig:
                 self._sig = sig

@@ -19105,9 +19105,41 @@ def _mk_thr_row(title: str, widget_key: str, opts: list, field, label: str, stor
                         args=(widget_key, _o, opts, field, label, store, xl))
 
 
+# ── 他店舗のプレビュー画像・ZIP の解放（メモリ対策・2026-12-22 検証中）──────────
+# 店舗ページへ入ったとき、他の店舗の「原寸プレビュー画像」と「Cloud用ZIPバイト列」だけを
+# session_state から外す。入力値・設定・チェックON/OFF・掲載台除外・X投稿の配置・取得Excel・
+# DataFrame には触れない。現在の店舗のキーにも触れない。判定は「接頭辞＋店舗名」で、
+# 接頭辞の後ろ（店舗名部分）が現在の店舗と完全一致しないものだけを外す。
+_RELEASE_STORE_IMG_PREFIXES: "tuple[str, ...]" = (
+    "auto_preview_imgs_", "auto_preview_hr_img_", "ban_list_img_", "slump_sheet_img_",
+    "sue_preview_", "jug_sue_preview_", "_inagawa_jpgs_", "_xpost_pvurl_",
+    "art_preview_imgs_", "_auto_zip_data_", "_art_zip_data_", "_rote_zip_data_",
+)
+# 接頭辞が同じでも店舗キーではないもの（ボタンのキー）は外さない
+_RELEASE_STORE_IMG_SKIP: "frozenset[str]" = frozenset({"sue_preview_btn", "jug_sue_preview_btn"})
+
+
+def _release_other_store_images(store: str) -> int:
+    """現在の店舗以外のプレビュー画像・ZIP を session_state から外し、外した件数を返す。"""
+    if not store:
+        return 0
+    _n = 0
+    for _k in list(st.session_state.keys()):
+        if not isinstance(_k, str) or _k in _RELEASE_STORE_IMG_SKIP:
+            continue
+        for _pf in _RELEASE_STORE_IMG_PREFIXES:
+            if _k.startswith(_pf):
+                if _k != _pf + store:
+                    st.session_state.pop(_k, None)
+                    _n += 1
+                break
+    return _n
+
+
 def show_auto_page(with_slump: bool = False) -> None:
     """自動処理ページ: PIL パイプラインで全画像を生成する"""
     store = st.session_state.selected_store
+    _release_other_store_images(store)
     # バラエティ画像を有効にする店舗（秋葉原・新宿歌舞伎町のスランプ付き＋高田馬場結果ポスト用）
     # バラエティは 秋葉原スランプ付き・新宿歌舞伎町の①かぶぱ・高田馬場のみ。
     # 新宿歌舞伎町の②スランプ付き結果(auto_slump2)では使わない。
@@ -26709,6 +26741,7 @@ def show_auto_page(with_slump: bool = False) -> None:
 def show_auto_article_page() -> None:
     """記事用 自動処理ページ（高田馬場専用）: ①～④ + 実行ボタン + 結果"""
     store = st.session_state.selected_store
+    _release_other_store_images(store)
     # ── 店舗が変わったら店舗suffixの無い共有キーを捨てる ────────────────
     # _restore_article_inputs() は「Excelがあり、かつExcel名が変わったとき」しか
     # 走らないので、店舗を切り替えた直後（Excel未選択）は前店舗の値が残る。
@@ -33331,6 +33364,7 @@ def show_rote_page() -> None:
     """Excel一括処理(ローテ)ページ"""
     import io as _io
     store = st.session_state.selected_store
+    _release_other_store_images(store)
 
     st.markdown(f"## 【{store}】ローテ用")
     st.markdown("---")

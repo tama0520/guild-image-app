@@ -864,6 +864,13 @@ def _summary_bar_off() -> bool:
         return False
 
 
+def _result_text_simple(store: str) -> bool:
+    """結果テキストを簡略版（仕掛けの機種名と「台番＋機種名」だけ）で出す店舗か（既定 False＝従来の書式）。
+    store_settings/_other_stores.json のその店舗に "result_text_format": "simple" と書いたときだけ True。
+    result_format・diff_column・summary_bar とは独立。抽出・並び順・集計は変えず、書き方だけを変える。"""
+    return _other_page_opt(store, "result_text_format") == "simple"
+
+
 def _other_panel_table_on(store: str) -> bool:
     """「その他」の結果ポスト（other_slump）を「パネル＋表」（スランプグラフなし）で作る店舗か。
     store_settings/_other_stores.json のその店舗に "result_format": "panel_table" と書いたときだけ True。
@@ -9085,9 +9092,11 @@ def generate_recommended_result_text(
     bans_by_block: dict | None = None,
     section_emoji: str | None = None,
     merge_same_title: bool = False,
+    names_only: bool = False,
 ) -> str:
     """オススメ機種ブロックから +1,000枚以上の台番をピックアップしたテキストを生成する。
-    各ブロックが「{section_emoji}{title}の優秀台」セクションになる。"""
+    各ブロックが「{section_emoji}{title}の優秀台」セクションになる。
+    names_only: 簡略版（_result_text_simple）だけ True。見出しと「・機種名」だけにする（対象機種・順番は同じ）。"""
     name_map, _ = load_name_map()
     sections: list[str] = []
     # merge_same_title=True のとき、同じ見出しのブロックを1セクションへまとめる
@@ -9132,6 +9141,9 @@ def generate_recommended_result_text(
             if good.empty:
                 continue
             short = name_map.get(machine, machine)
+            if names_only:
+                machine_parts.append(f"・{short}")
+                continue
             lines = [f"{emoji}{short}"]
             for idx in good.sort_values("台番").index:
                 ban = int(good.loc[idx, "台番"])
@@ -9157,7 +9169,7 @@ def generate_recommended_result_text(
                 _body += "\n\n" + f"🎁{title}" + "\n" + "\n\n".join(machine_parts)
             sections.append(_body)
         else:
-            _body = header_line + "\n" + "\n\n".join(machine_parts)
+            _body = header_line + "\n" + ("\n" if names_only else "\n\n").join(machine_parts)
             if merge_same_title and header_line in _merged_idx:
                 # 同じ見出しの2ブロック目以降は見出しを繰り返さず、既存セクションの末尾へ
                 # 機種ブロックだけを足す（ブロック順・機種間の空行・書式はそのまま）。
@@ -10096,6 +10108,46 @@ def generate_report_text(
             _L += ["", _js]
         return "\n".join(_L)
 
+    def _simple_report_text() -> str:
+        """簡略版（店舗別設定 result_text_format="simple"）。対象・並び順・掲載条件は従来の各セクションのまま、
+        機種名（その他の優秀台は【台番】機種名）だけにする。店舗全体の集計は出さない。冒頭（日付・店名・コメント）は
+        呼び出し側の従来の行をそのまま使う。"""
+        def _heads(sec: str) -> str:
+            # 全台系・高配分：機種ごとのブロックの1行目から「(N/M台)→平均…」を外す
+            return "\n".join(re.sub(r"\(\d+/\d+台\)(→平均.*)?$", "", _b.split("\n")[0])
+                             for _b in sec.split("\n\n"))
+
+        def _groups(items) -> str:
+            # 並び・列：1グループ1行（複数機種は全機種を台番順に「+」でつなぐ）。同じ機種名の行は1回だけ
+            _ls = []
+            for _it in (items or []):
+                _nm = []
+                if df is not None and _it.get("bans"):
+                    _nm = [str(_m) for _m in dict.fromkeys(
+                        df[df["台番"].isin(_it["bans"])].sort_values("台番")["機種名"])]
+                _ls.append("・" + ("+".join(_nm) or _it.get("machine") or _it["title"].split("(")[0]))
+            return "\n".join(dict.fromkeys(_ls)) or "（なし）"
+
+        _e2 = STORE_EMOJI_CONFIG.get(store_name, ("💫", "👑"))[1]
+        _secs = [(f"{_e2}優秀機種" if _espa_txt else f"{_e2}全台系濃厚機種", _heads(zen_dai_section())),
+                 (f"{_e2}高配分機種", _heads(high_ratio_section())),
+                 (f"{_e2}並び仕掛け", _groups(nami_list))]
+        if retsu_list:
+            _secs.append((f"{_e2}列仕掛け", _groups(retsu_list)))
+        # 末尾：見出し（通常／ジャグラー）と「・末尾N番台(N/M台)→平均…」の行だけを使う（台ごとの行は出さない）
+        for _ln in suebangai_section().split("\n"):
+            if _ln.startswith("👑"):
+                _secs.append((_ln, ""))
+            elif re.search(r"\(\d+/\d+台\)→平均", _ln):
+                _t = re.sub(r"\(\d+/\d+台\)→平均.*$", "", _ln)
+                _secs[-1] = (_secs[-1][0], (_secs[-1][1] + "\n" + _t).strip("\n"))
+        if variety_excellent:
+            _secs.append(("👑バラエティの優秀台",
+                          "\n".join(dict.fromkeys(f"・{_p['name']}" for _p in variety_excellent))))
+        _secs.append((f"{_e2}その他の優秀台",
+                      "\n".join(re.sub(r"→[^→]*枚$", "", _ln) for _ln in excellent_section().split("\n"))))
+        return "\n\n".join(f"{_h}\n{_b}" for _h, _b in _secs)
+
     header = f"{date_str}📝結果📝" if date_str else "📝結果📝"
     e1, e2 = STORE_EMOJI_CONFIG.get(store_name, ("💫", "👑"))
     _STORE_DISPLAY_NAMES: dict[str, str] = {
@@ -10212,6 +10264,8 @@ def generate_report_text(
         f"{e1}全台系、並び、優秀台を確認！",
         "",
     ]
+    if _result_text_simple(store_name):
+        return "\n".join(parts + [_simple_report_text()])
     if store_name == "渋谷新館":
         parts += [
             "📮ななこポスト考察📮",
@@ -26756,6 +26810,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                         block_summaries=_rec_blk_sums or None,
                         # 新小岩は auto / auto_slump の両方で機種名の行頭を「・」にする
                         plain_head=(store in _REC_PLAIN_HEAD_STORES),
+                        names_only=_result_text_simple(store),
                     )
                     if _rec_text:
                         report_text = insert_formatted_result_before_other_picks(report_text, _rec_text, store)

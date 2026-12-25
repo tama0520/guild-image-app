@@ -829,20 +829,47 @@ _SLUMP_PANEL_STORES: "frozenset[str]" = frozenset({"BEAM新井薬師", "ラ・�
     "SAP北野"})
 
 
+def _other_page_opt(store: str, key: str):
+    """「その他」の結果ポスト（other_slump）だけに効く店舗別設定の値（未設定・対象外の入口は None）。
+    YG用経由・スロバース用は None。YG用と二重所属の店舗は参照行に書き、
+    「その他」から開いたとき（src=other）だけ効く。"""
+    try:
+        if st.session_state.get("page") != "other_slump":
+            return None
+        _c = _other_store_cfg(store)
+        if _c.get("_group"):
+            _c = (_c.get("_other_over") or {}) if _other_slump_from_other(store) else {}
+        return _c.get(key)
+    except Exception:
+        return None
+
+
+def _table_diff_col_off() -> bool:
+    """表画像から差枚数の列そのものを外すか（既定 False＝従来どおり列を出す）。
+    store_settings/_other_stores.json のその店舗に "diff_column": false と書いたときだけ True。
+    result_format とは独立。画像の列だけの設定で、差枚の値・集計・結果テキストには使わない。"""
+    try:
+        return _other_page_opt(st.session_state.get("selected_store"), "diff_column") is False
+    except Exception:
+        return False
+
+
+def _summary_bar_off() -> bool:
+    """画像下部のピンクバー（総差枚・平均・勝率）を付けないか（既定 False＝従来どおり付ける）。
+    store_settings/_other_stores.json のその店舗に "summary_bar": false と書いたときだけ True。
+    result_format・diff_column とは独立。集計値そのものは変えない（結果テキストは従来どおり）。"""
+    try:
+        return _other_page_opt(st.session_state.get("selected_store"), "summary_bar") is False
+    except Exception:
+        return False
+
+
 def _other_panel_table_on(store: str) -> bool:
     """「その他」の結果ポスト（other_slump）を「パネル＋表」（スランプグラフなし）で作る店舗か。
     store_settings/_other_stores.json のその店舗に "result_format": "panel_table" と書いたときだけ True。
     未設定の店舗・YG用経由・スロバース用は False（従来どおり）。
     YG用と二重所属の店舗は参照行に書き、「その他」から開いたとき（src=other）だけ効く。"""
-    try:
-        if st.session_state.get("page") != "other_slump":
-            return False
-        _c = _other_store_cfg(store)
-        if _c.get("_group"):
-            _c = (_c.get("_other_over") or {}) if _other_slump_from_other(store) else {}
-        return _c.get("result_format") == "panel_table"
-    except Exception:
-        return False
+    return _other_page_opt(store, "result_format") == "panel_table"
 
 
 def _slump_panel_on(store: str) -> bool:
@@ -2685,6 +2712,17 @@ def draw_table_image(
     if big_idx is not None and reg_idx is not None:
         shared = max(col_w[big_idx], col_w[reg_idx])
         col_w[big_idx] = col_w[reg_idx] = shared
+
+    # 店舗別設定 diff_column=false：差枚数の列そのものを外し、空いた幅を残りの列へ列幅の比率で配る
+    # （端数は機種名へ）。表の合計幅＝画像の寸法は変わらない（パネル・X投稿の配置とそのまま合う）。
+    if diff_col_idx is not None and len(headers) > 1 and _table_diff_col_off():
+        _free   = col_w.pop(diff_col_idx)
+        headers = [h for i, h in enumerate(headers) if i != diff_col_idx]
+        rows    = [[c for i, c in enumerate(r) if i != diff_col_idx] for r in rows]
+        diff_col_idx = None
+        _add = [_free * w // sum(col_w) for w in col_w]
+        _add[headers.index("機種名") if "機種名" in headers else 0] += _free - sum(_add)
+        col_w = [w + a for w, a in zip(col_w, _add)]
 
     total_w = sum(col_w)
 
@@ -7049,6 +7087,8 @@ def _build_machine_img(
     # ピンクサマリーバーの代わりに、summary_stat があるときだけスロバース専用の集計バーを表の直下に描く。
     if _sloverse_theme() and not no_bar:
         return _build_sloverse_machine_img(df_m, title, summary_stat)
+    if _summary_bar_off():
+        summary_stat = None   # 店舗別設定 summary_bar=false：ピンクバーを作らず、その分の高さも残さない
 
     # ── テーブル部分（タイトル・ピンクバーなし）─────────────────────
     df_d = _add_prob_col(df_m)
@@ -10711,6 +10751,14 @@ def _patch_and_run_narabi(
     # 3対象：各台の差枚の表示だけ +19,000枚を上限にする（総差枚・平均・判定は元のまま）。
     if _raw_diff_on():
         code = re.sub(r'^DISP_CAP\s*=\s*None', f'DISP_CAP = {_RAW_DIFF_DISP_CAP}',
+                      code, flags=re.MULTILINE)
+    # 店舗別設定 diff_column=false：表から差枚数の列を外す（⑥プレビューの draw_table_image と揃える）。
+    if _table_diff_col_off():
+        code = re.sub(r'^DIFF_COLUMN\s*=\s*True', 'DIFF_COLUMN = False',
+                      code, flags=re.MULTILINE)
+    # 店舗別設定 summary_bar=false：ピンクバーを付けない（⑥プレビューの _build_machine_img と揃える）。
+    if _summary_bar_off():
+        code = re.sub(r'^SUMMARY_BAR\s*=\s*True', 'SUMMARY_BAR = False',
                       code, flags=re.MULTILINE)
     # 差枚補正なしの対象（_raw_diff_on）は補正式を注入しない＝列・並びとも Pision の元の差枚のまま。
     if (col_ranges or narabi_calc_d) and not _raw_diff_on():

@@ -51,6 +51,12 @@ WIN_JUDGE_CALC_D = False
 # 3対象（本体 _raw_diff_on）で、表の各台の差枚の表示だけに掛ける上限（本体が 19000 を書き込む）。
 # 総差枚・平均・判定には使わない。既定 None＝上限なし（従来どおり）。
 DISP_CAP = None
+# 表に差枚数の列を出すか（本体の店舗別設定 diff_column=false のときだけ False へ書き換えられる）。
+# False でも空いた幅は残りの列へ配るので画像の寸法は同じ。総差枚・平均は変えない。既定 True＝従来どおり。
+DIFF_COLUMN = True
+# 画像下部のピンクバー（総差枚・平均・勝率）を付けるか（本体の店舗別設定 summary_bar=false のときだけ
+# False へ書き換えられる）。False のときはバーの高さも残さない。既定 True＝従来どおり。
+SUMMARY_BAR = True
 # __COL_CALC_D_INJECT__
 
 # 結果ポスト系の新デザイン（2026-09-10）。
@@ -368,6 +374,14 @@ def build_table_pil(group, diff_raw_s, hq=1.0):
     cols = list(group.columns)
     # セル外幅 = コンテンツ幅 + 2×PAD_X
     cell_ow = [round(COL_CONTENT_W.get(c, round(70 * SCALE)) * _hq) + 2 * _pad_x for c in cols]
+    if not DIFF_COLUMN and "差枚数" in cols and len(cols) > 1:
+        # 差枚数の列を外し、空いた幅（罫線1px込み）を残りの列へ列幅の比率で配る（端数は機種名へ）
+        _di   = cols.index("差枚数")
+        _free = cell_ow.pop(_di) + 1
+        cols.pop(_di)
+        _add  = [_free * w // sum(cell_ow) for w in cell_ow]
+        _add[cols.index("機種名") if "機種名" in cols else 0] += _free - sum(_add)
+        cell_ow = [w + a for w, a in zip(cell_ow, _add)]
     n_rows  = len(group) + 1  # ヘッダー + データ行
 
     # border-collapse モデル: 全体を BORDER_C で塗り、セルを1px内側に描画
@@ -562,6 +576,8 @@ for run_idx, (run, title, _dup_set) in enumerate(_JOBS):
     combined = Image.new("RGBA", (w, canvas.height + row_h_sum), (255, 255, 255, 255))
     combined.paste(canvas,   (0, 0))
     combined.paste(bar_pink, (0, canvas.height))
+    if not SUMMARY_BAR:
+        combined = canvas
     final_pil = combined.convert("RGB")
 
     # ファイル名（同タイトルが複数あれば台番範囲を付与して区別）

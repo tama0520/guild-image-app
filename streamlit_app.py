@@ -596,7 +596,10 @@ STORE_CONFIG: dict[str, dict] = {
     "溝の口本館":   {},
     "溝の口新館":   {},
     "稲毛":         {},
-    "秋葉原":       {},
+    # slump_page：スランプ付き結果ポスト（page=auto_slump）だけに効く画像・結果テキストの設定（_other_page_opt で読む）。
+    # 4項目は互いに独立で、意味と値は「その他」の _other_stores.json と同じ。書かない店舗・項目は従来どおり。
+    "秋葉原":       {"slump_page": {"result_format": "panel_table", "diff_column": False,
+                                  "summary_bar": False, "result_text_format": "simple"}},
     # ── 新店舗を追加する場合は STORES とここに同時追記 ───────────────
     # "○○店": {
     #     "juggler_jobs": [...],   # ジャグラー機種が違う場合
@@ -832,9 +835,13 @@ _SLUMP_PANEL_STORES: "frozenset[str]" = frozenset({"BEAM新井薬師", "ラ・�
 def _other_page_opt(store: str, key: str):
     """「その他」の結果ポスト（other_slump）だけに効く店舗別設定の値（未設定・対象外の入口は None）。
     YG用経由・スロバース用は None。YG用と二重所属の店舗は参照行に書き、
-    「その他」から開いたとき（src=other）だけ効く。"""
+    「その他」から開いたとき（src=other）だけ効く。
+    エスパス店舗のスランプ付き結果ポスト（auto_slump）は STORE_CONFIG の slump_page を読む（現在は秋葉原だけ）。"""
     try:
-        if st.session_state.get("page") != "other_slump":
+        _pg = st.session_state.get("page")
+        if _pg == "auto_slump":
+            return (STORE_CONFIG.get(store, {}).get("slump_page") or {}).get(key)
+        if _pg != "other_slump":
             return None
         _c = _other_store_cfg(store)
         if _c.get("_group"):
@@ -882,8 +889,8 @@ def _other_panel_table_on(store: str) -> bool:
 def _slump_panel_on(store: str) -> bool:
     """スランプ付き結果ポストの画像へ機種パネルを付けるか（page × store の AND）。"""
     try:
-        return ((store in _SLUMP_PANEL_STORES or _other_panel_table_on(store))
-                and st.session_state.get("page") in _SLUMP_PANEL_PAGES)
+        return _other_panel_table_on(store) or (
+            store in _SLUMP_PANEL_STORES and st.session_state.get("page") in _SLUMP_PANEL_PAGES)
     except Exception:
         return False
 
@@ -913,7 +920,8 @@ def _kojin_man_slump_on(store: str) -> bool:
     try:
         return (st.session_state.get("page") in _SLUMP_KOJIN_PAGES
                 and not _is_kabupa_page()
-                and store not in _SLUMP_KOJIN_OFF_STORES)
+                # パネル＋表は表を残す形式なので、秋葉原でも登録する（対象外の理由が無い）
+                and (store not in _SLUMP_KOJIN_OFF_STORES or _other_panel_table_on(store)))
     except Exception:
         return False
 
@@ -6048,7 +6056,8 @@ def show_image_type_page() -> None:
             )
             # 記事用は _ITYPE_BTN_HIDE で非表示（2026-11-10・ページ/処理は残す）
             _itype_btn_grid(store, [
-                ("📊 スランプ付き結果ポスト", "auto_slump_btn", "auto_slump", False),
+                ("📊 結果ポスト用" if (STORE_CONFIG[store].get("slump_page") or {}).get("result_format") == "panel_table"
+                 else "📊 スランプ付き結果ポスト", "auto_slump_btn", "auto_slump", False),
                 ("📰 記事用", "auto_article_btn", "auto_article", False),
             ])
         else:
@@ -11764,8 +11773,9 @@ _XPOST_WIDE_MAX = 1.25    # 拡大は列の幅との差が 25% まで（それ�
 
 
 def _xpost_wide_mode(store: str) -> bool:
-    """列の幅へ拡大する店舗か（_xpost_add_mode のうち上野本館・上野新館・新小岩だけ）。"""
-    return store in _XPOST_WIDE_STORES and _xpost_add_mode(store)
+    """列の幅へ拡大する店舗か（_xpost_add_mode のうち上野本館・上野新館・新小岩と、パネル＋表の店舗）。
+    パネル＋表は表の幅が画像ごとに少し違うため、「その他」と同じく左右に白余白を残さない。"""
+    return (store in _XPOST_WIDE_STORES or _other_panel_table_on(store)) and _xpost_add_mode(store)
 
 
 def _xpost_widen_sizes(layout: dict, sizes: dict) -> dict:
@@ -21769,7 +21779,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                                         _bare_pv = re.sub(r"^\d{2}_", "", _fn_pv)
                                         _bans_pv = _pv_ban_map.get(_bare_pv, [])
                                         if not _bans_pv or _ig_tmpl_pv is None:
-                                            if store != "秋葉原":
+                                            if store != "秋葉原" or _po_pv:
                                                 _merged_pv.append((_fn_pv, _img_pv))
                                             continue
                                         _g_imgs_pv: list["Image.Image"] = []
@@ -21820,7 +21830,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                                                 ))
                                             except Exception:
                                                 pass
-                                        if store == "秋葉原":
+                                        if store == "秋葉原" and not _po_pv:
                                             _pv_title = _pv_title_map.get(_bare_pv, os.path.splitext(_bare_pv)[0])
                                             if _is_gap_pv and _fn_pv in _gap_meta_pv:
                                                 # その他の優秀台は実描画列数(ceil(n/10))で空き判定する
@@ -23624,7 +23634,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                                     _uimg = _other_apply_panel(
                                         store, _uimg, re.sub(r"^\d{2}_", "", _ufn), _bans_u2,
                                         _upd_ban2mac, _upd_ban2diff, True)
-                                    if store == "秋葉原":
+                                    if store == "秋葉原" and not _po_upd:
                                         _u2_bare  = re.sub(r"^\d{2}_", "", _ufn)
                                         if _u2_bare.startswith("その他の優秀台"):
                                             # ①②③分割ファイル名(その他の優秀台+N,000枚以上)は青バーを「その他の優秀台ピックアップ」に統一
@@ -26497,11 +26507,11 @@ def show_auto_page(with_slump: bool = False) -> None:
                                         try:
                                             _t_img_exec = Image.open(io.BytesIO(_lfb_exec)).convert("RGB")
                                         except Exception:
-                                            if store != "秋葉原":
+                                            if store != "秋葉原" or _po_exec:
                                                 _ig_composite.append((_lfn_exec, _lfb_exec))
                                             continue
                                         if not _bans_exec or _ig_tmpl_exec is None:
-                                            if store != "秋葉原":
+                                            if store != "秋葉原" or _po_exec:
                                                 _ig_composite.append((_lfn_exec, _lfb_exec))
                                             continue
                                         _g_imgs_exec: list["Image.Image"] = []
@@ -26533,7 +26543,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                                         _t_img_exec = _other_apply_panel(
                                             store, _t_img_exec, _bare_exec, _bans_exec,
                                             _ig_ban2mac_exec, _ban2diff_exec, _show_mn_exec)
-                                        if store == "秋葉原":
+                                        if store == "秋葉原" and not _po_exec:
                                             if _g_imgs_exec:
                                                 _ex_title = st.session_state.get(f"_inagawa_title_map_{store}", {}).get(_bare_exec, os.path.splitext(_bare_exec)[0])
                                                 if _gap_fill_on(store):
@@ -39397,7 +39407,8 @@ def main() -> None:
             st.markdown("　→ **⚡ 結果ポスト用**")
         elif page == "auto_slump":
             st.markdown(f"📍 **{st.session_state.selected_store}**")
-            _bc_slump = "📊 かぶぱポストの結果" if st.session_state.selected_store == "新宿歌舞伎町" else "📊 スランプ付き結果ポスト用"
+            _bc_slump = "📊 かぶぱポストの結果" if st.session_state.selected_store == "新宿歌舞伎町" else (
+                "📊 結果ポスト用" if _other_panel_table_on(st.session_state.selected_store) else "📊 スランプ付き結果ポスト用")
             st.markdown(f"　→ **{_bc_slump}**")
         elif page == "auto_slump2":
             st.markdown(f"📍 **{st.session_state.selected_store}**")

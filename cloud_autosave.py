@@ -875,8 +875,9 @@ class Engine:
                 continue
             if len(known) >= DELETE_GUARD_MIN_KEYS and len(cur_obj) < len(known) * DELETE_GUARD_RATIO:
                 if prev:
-                    files[rel] = prev
-                if record:
+                    files[rel] = prev                      # ガードは従来どおり：保存は保留（削除を送らない）
+                # 2026-12-25（対策②）：main の HEAD に丸ごと戻った形のときだけ、保存は保留したまま A2 の書き戻し候補にする
+                if record and not self._guard_revert(rel, cur_obj, prev):
                     self._warn(f"キーが大量に消えたため保存を保留しました（確認してください）：{rel} {len(known)}→{len(cur_obj)}")
                 continue
             keys = {}
@@ -930,6 +931,60 @@ class Engine:
         if obj is BROKEN:
             return None, None
         return commit, key_blobs(rel, obj)
+
+    def _guard_revert(self, rel: str, cur_obj: dict, prev) -> bool:
+        """2026-12-25（対策②）：大量削除ガードに当たったファイルが「main の HEAD に丸ごと戻った」形なら、
+        保存は保留したまま、保存済みの値を A2 の書き戻し候補（kind="revert"・guard=True）にする。
+        書き戻しは _heal（30秒以上・2回の確認・直前の照合）に任せる。対象にしたときだけ True。
+
+        ・対象外（False・従来どおりガードの警告だけ）：X投稿の配置／main に無いファイル／HEAD を判定できない／
+          今の中身が HEAD と1キーでも違う（破損・不存在は呼び出し前に別の経路で止まる）
+        ・待機中に新しい入力があり丸ごとではなくなったとき：既に候補にしたキーのうち、まだ HEAD の値のままの
+          キーだけ確認を続ける（書き戻しは別キーの新しい入力を残して合わせる。同じキーの入力は書き戻さず、
+          ガードが外れた後の保存で新しい値を保存し、保存値は競合として保管する＝_guard_lost の既存処理）"""
+        if rel.startswith("_tmp_xpost/"):
+            return False
+        pk = {k: i for k, i in ((prev or {}).get("keys") or {}).items() if i.get("blob") is not None}
+        if not pk:
+            return False
+        commit, head = self._head_state(rel)
+        if not head:                                        # None＝判定できない／{}＝main に無いファイル
+            return False
+        cur_kb = key_blobs(rel, cur_obj)
+        now = self.clock()
+        kept = self.conflicts.get(rel) or {}
+        mine = {k: p for (r, k), p in self._protect.items() if r == rel and p.get("guard")}
+        if cur_kb == head:
+            lost = [k for k, i in pk.items()
+                    if cur_kb.get(k) != i["blob"] and (kept.get(k) or {}).get("blob") != i["blob"]]
+            if not lost:
+                return False
+            new = [k for k in lost if (rel, k) not in self._protect]
+            for k in lost:
+                p = self._protect.get((rel, k))
+                if p is None:
+                    self._protect[(rel, k)] = {"since": now, "kind": "revert", "head": commit, "seen": 1, "guard": True}
+                elif p["kind"] != "revert" or p["head"] != commit:
+                    p.update(kind="revert", head=commit, since=now, seen=1, guard=True)
+                else:
+                    p["seen"] += 1
+                    p["guard"] = True
+            if new:
+                self._warn(f"main の内容に丸ごと戻ったため、保存を保留したまま保存値の書き戻しを待っています"
+                           f"（大量削除ガード中・自動で確認します）：{rel} {len(lost)}キー")
+            return True
+        if mine:
+            for k, p in mine.items():
+                if cur_kb.get(k) != head.get(k):
+                    continue                                # 同じキーに新しい入力：書き戻さない（_heal も照合で止める）
+                if p["head"] != commit:
+                    p.update(head=commit, since=now, seen=1)
+                else:
+                    p["seen"] += 1
+            self._warn(f"書き戻しを待つ間に新しい入力がありました。保存値を書き戻した後に新しい入力を保存します"
+                       f"（大量削除ガード中）：{rel}")
+            return True
+        return False
 
     def _keep_as_conflict(self, rel: str, k: str, info: dict, reason: str) -> None:
         """保存済みの値を既存の「競合」として残す（管理者が選ぶまで消さない）。"""
@@ -1042,9 +1097,12 @@ class Engine:
                 return []
         except RemoteError:
             return []
+        guarded = {r for (r, _k), p in self._protect.items() if p.get("guard")}
         written = self._write_plan(plan, orders, expect=expect)
         for rel in written:
-            self._warn(f"main の内容に戻っていたため、保存値を書き戻しました：{rel} {len(plan[rel])}キー")
+            self._warn((f"main の内容に丸ごと戻っていたため（大量削除ガード中）、保存値を書き戻しました：{rel} {len(plan[rel])}キー"
+                        if rel in guarded else
+                        f"main の内容に戻っていたため、保存値を書き戻しました：{rel} {len(plan[rel])}キー"))
         if written:
             self._sig = None
             self._dirty = True

@@ -12487,6 +12487,11 @@ def _xpost_editor(store: str, excel_name: str, with_slump: bool, exec_label: str
     rev_key = f"_xpost_rev_{key}"
     if rev_key not in st.session_state:
         st.session_state[rev_key] = 0
+    if _xl.layouts_status(BASE_DIR) == "broken":
+        # 2026-12-25：配置ファイルが読めないときは、自動配置も保存もしない（{} から書き直して他の配置を消さないため）
+        st.error("⚠️ X投稿の配置ファイル（_tmp_xpost/layouts.json）を読めないため、配置の表示・保存を止めました。"
+                 "保存済みの配置は変更していません。管理者に連絡してください。")
+        return
     rec = _xl.load_record(BASE_DIR, key)
     if rec is None:
         rec = {"layout": _xpost_auto_layout(order, imgs, sizes, store),

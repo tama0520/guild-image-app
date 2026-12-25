@@ -596,30 +596,88 @@ def _layouts_path(base_dir: str) -> str:
     return os.path.join(store_root(base_dir), "layouts.json")
 
 
-def load_record(base_dir: str, key: str) -> "dict | None":
+# 2026-12-25：同時保存で layouts.json が壊れ、次の保存が {} から書き直して配置が消えた（12/23）ための対策。
+#   ・読む→1キー更新→書くを、cloud_backup の共通の鍵の中で行う（Cloud 自動保存の書き戻し・手動復元と同じ鍵）
+#   ・毎回違う一時ファイルへ書き切ってから置き換える（fsync → os.replace）
+#   ・ファイルがあるのに読めないときは書かない（{} から書き直さない）。無いときだけ新しく作る
+LAYOUTS_REL = "_tmp_xpost/layouts.json"
+
+
+class LayoutsUnreadable(Exception):
+    """layouts.json はあるが読めない（壊れている・辞書でない）。このときは保存しない。"""
+
+
+def _read_layouts(base_dir: str) -> dict:
+    """{}（ファイルなし）／dict。あるのに読めないときは LayoutsUnreadable。"""
+    path = _layouts_path(base_dir)
+    if not os.path.exists(path):
+        return {}
     try:
-        with open(_layouts_path(base_dir), encoding="utf-8") as fh:
-            return (json.load(fh) or {}).get(key)
-    except Exception:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except Exception as e:
+        raise LayoutsUnreadable(f"X投稿の配置ファイル（layouts.json）を読めません：{e}") from e
+    if not isinstance(data, dict):
+        raise LayoutsUnreadable("X投稿の配置ファイル（layouts.json）の中身が辞書ではありません")
+    return data
+
+
+def layouts_status(base_dir: str) -> str:
+    """"ok"（読める）／"missing"（まだ無い）／"broken"（あるのに読めない）。"""
+    if not os.path.exists(_layouts_path(base_dir)):
+        return "missing"
+    try:
+        _read_layouts(base_dir)
+    except LayoutsUnreadable:
+        return "broken"
+    return "ok"
+
+
+def load_record(base_dir: str, key: str) -> "dict | None":
+    # 読めないときは従来どおり None（⑧などは「配置なし」として素材画像を出す）。
+    # エディターは layouts_status で "broken" を先に確かめ、自動配置・保存をしない。
+    try:
+        return _read_layouts(base_dir).get(key)
+    except LayoutsUnreadable:
         return None
 
 
+def _write_layouts_atomic(path: str, data: dict) -> None:
+    import tempfile
+    import time
+    fd, tmp = tempfile.mkstemp(prefix=".layouts.", suffix=".tmp", dir=os.path.dirname(path))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, ensure_ascii=False, indent=1)
+            fh.flush()
+            os.fsync(fh.fileno())
+        for _i in range(20):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError:                     # Windows で他が開いている間だけ少し待つ
+                if _i == 19:
+                    raise
+                time.sleep(0.05)
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+
+
 def save_record(base_dir: str, key: str, rec: dict) -> None:
+    import cloud_backup as _cbk
     root = store_root(base_dir)
     os.makedirs(root, exist_ok=True)
     path = _layouts_path(base_dir)
-    try:
-        with open(path, encoding="utf-8") as fh:
-            data = json.load(fh) or {}
-    except Exception:
-        data = {}
-    rec = dict(rec)
-    rec["saved"] = datetime.now().isoformat(timespec="seconds")
-    data[key] = rec
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(data, fh, ensure_ascii=False, indent=1)
-    os.replace(tmp, path)
+    with _cbk.file_lock(LAYOUTS_REL):
+        data = _read_layouts(base_dir)                  # 読めないときは LayoutsUnreadable（書かない）
+        rec = dict(rec)
+        rec["saved"] = datetime.now().isoformat(timespec="seconds")
+        data[key] = rec
+        _write_layouts_atomic(path, data)
 
 
 def materials_dir(base_dir: str, dir_stem: str, mode_key: str) -> str:

@@ -34,7 +34,9 @@ VERSION = 1
 # 2026-12-22：auto_page_persistent_inputs.json・article_page_inputs.json にも同じ鍵を使う（Cloud 自動保存の書き戻しと排他）。
 AUTO_INPUTS_REL = "auto_page_inputs.json"
 _AUTO_INPUTS_LOCK = threading.RLock()
-LOCKED_RELS = frozenset({AUTO_INPUTS_REL, "auto_page_persistent_inputs.json", "article_page_inputs.json"})
+# 2026-12-25：X投稿の配置（_tmp_xpost/layouts.json）も同じ鍵（アプリの保存・自動保存の書き戻し・手動復元で排他）。
+LOCKED_RELS = frozenset({AUTO_INPUTS_REL, "auto_page_persistent_inputs.json", "article_page_inputs.json",
+                         "_tmp_xpost/layouts.json"})
 
 
 def is_locked_rel(rel) -> bool:

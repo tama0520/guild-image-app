@@ -659,7 +659,9 @@ def _load_other_stores() -> dict:
         if _nm not in _stores:
             _stores[_nm] = {**_cfg, "_group": _YG_GROUP}
         elif (_stores[_nm] or {}).get("_from_group") == _YG_GROUP:
-            _stores[_nm] = {**_cfg, "_group": _YG_GROUP, "_also_other": True}
+            # 参照行に書いた設定（result_format など）は「その他」から開いたときだけ使う（YG用経由には効かない）
+            _over = {_k: _v for _k, _v in _stores[_nm].items() if not _k.startswith("_")}
+            _stores[_nm] = {**_cfg, "_group": _YG_GROUP, "_also_other": True, "_other_over": _over}
     for _nm, _cfg in _read_store_json(_SLOVERSE_STORES_PATH).items():
         if isinstance(_cfg, dict) and _nm not in _stores:
             _stores[_nm] = {**_cfg, "_group": _SLOVERSE_GROUP}
@@ -827,10 +829,26 @@ _SLUMP_PANEL_STORES: "frozenset[str]" = frozenset({"BEAM新井薬師", "ラ・�
     "SAP北野"})
 
 
+def _other_panel_table_on(store: str) -> bool:
+    """「その他」の結果ポスト（other_slump）を「パネル＋表」（スランプグラフなし）で作る店舗か。
+    store_settings/_other_stores.json のその店舗に "result_format": "panel_table" と書いたときだけ True。
+    未設定の店舗・YG用経由・スロバース用は False（従来どおり）。
+    YG用と二重所属の店舗は参照行に書き、「その他」から開いたとき（src=other）だけ効く。"""
+    try:
+        if st.session_state.get("page") != "other_slump":
+            return False
+        _c = _other_store_cfg(store)
+        if _c.get("_group"):
+            _c = (_c.get("_other_over") or {}) if _other_slump_from_other(store) else {}
+        return _c.get("result_format") == "panel_table"
+    except Exception:
+        return False
+
+
 def _slump_panel_on(store: str) -> bool:
     """スランプ付き結果ポストの画像へ機種パネルを付けるか（page × store の AND）。"""
     try:
-        return (store in _SLUMP_PANEL_STORES
+        return ((store in _SLUMP_PANEL_STORES or _other_panel_table_on(store))
                 and st.session_state.get("page") in _SLUMP_PANEL_PAGES)
     except Exception:
         return False
@@ -5424,7 +5442,9 @@ def show_other_store_page() -> None:
         # 「📊 スランプ付き結果」は選択中の店舗（selected_store＝ボタンが primary の店舗）へ進む。
         # 選択中の店舗がこの一覧に無いときは先頭の店舗（旧 selectbox の初期値と同じ）。
         _sel = _cur if _cur in _names else _names[0]
-        if st.button("📊 スランプ付き結果", key="other_slump_btn",
+        _sel_fmt = _other_store_cfg(_sel)
+        _sel_fmt = (_sel_fmt.get("_other_over") or _sel_fmt).get("result_format")
+        if st.button("📊 結果ポスト用" if _sel_fmt == "panel_table" else "📊 スランプ付き結果", key="other_slump_btn",
                      type="primary", use_container_width=True):
             _navigate("other_slump", store=_sel,
                       src=("other" if _is_yg_store(_sel) else None))
@@ -11740,7 +11760,7 @@ def _xpost_view_on(store: str) -> bool:
 
 def _xpost_mode(store: str, with_slump: bool) -> str:
     """配置を分けて保存する単位（結果ポスト用／スランプ付き × 通常／📝記入部分のみ）。"""
-    _m = "slump" if with_slump else "auto"
+    _m = "panel" if _other_panel_table_on(store) else "slump" if with_slump else "auto"
     return _m + ("_manual" if st.session_state.get(f"_manual_preview_mode_{store}") else "")
 
 
@@ -19248,7 +19268,9 @@ def show_auto_page(with_slump: bool = False) -> None:
     if store == "秋葉原":
         _sonota_extra_thrs.append((3000, "その他の優秀台+3,000枚以上.jpg"))
     if with_slump:
-        _slump_label = "かぶぱポストの結果" if _is_kabupa_pg else "スランプ付き結果ポスト用"
+        _slump_label = ("かぶぱポストの結果" if _is_kabupa_pg
+                        else "結果ポスト用（パネル＋表）" if _other_panel_table_on(store)
+                        else "スランプ付き結果ポスト用")
         st.markdown(f"## 【{_sloverse_label(store)}】{_slump_label}")
     else:
         st.markdown(f"## 【{_sloverse_label(store)}】結果ポスト用")
@@ -21593,7 +21615,8 @@ def show_auto_page(with_slump: bool = False) -> None:
                         # オススメ機種の台番を ban_map に追加
                         _pv_ban_map.update(_rec_ban_map)
                         _ig_api_key_pv = _get_pision_api_key()
-                        if _ig_api_key_pv and _pv_ban_map:
+                        _po_pv = _other_panel_table_on(store)   # パネル＋表：スランプは取得も描画もしない
+                        if (_ig_api_key_pv or _po_pv) and _pv_ban_map:
                             _ig_date_pv = st.session_state.get(f"_inagawa_date_{store}", "")
                             if not _ig_date_pv:
                                 _ig_rd_pv = _prev_result.get("date")
@@ -21607,7 +21630,9 @@ def show_auto_page(with_slump: bool = False) -> None:
                                 # 速報モードで取得済みの items（points 込み）を優先使用
                                 _rt_cached_pv = st.session_state.get(f"_auto_tb_rt_items_{store}")
                                 _rt_cached_date_pv = st.session_state.get(f"_auto_tb_rt_items_date_{store}", "")
-                                if _rt_cached_pv and _rt_cached_date_pv == _ig_date_pv:
+                                if _po_pv:
+                                    _ig_pision_items_pv = []
+                                elif _rt_cached_pv and _rt_cached_date_pv == _ig_date_pv:
                                     _ig_pision_items_pv = _rt_cached_pv  # _slump_apply_names は取得時に適用済み
                                 else:
                                     _ig_hall_id_pv = _other_hall_id(store)
@@ -21621,7 +21646,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                                     _ig_pision_items_pv = fetch_pision_results(_ig_api_key_pv, _ig_hall_id_pv, _ig_date_pv) if _ig_hall_id_pv else None
                                     if _ig_pision_items_pv:
                                         _slump_apply_names(_ig_pision_items_pv)
-                                if _ig_pision_items_pv:
+                                if _ig_pision_items_pv or _po_pv:
                                     _ig_by_uid_pv = {str(_it.get("unitId", "")): _it for _it in _ig_pision_items_pv}
                                     st.session_state[f"_slump_by_uid_{store}"] = _ig_by_uid_pv
                                     st.session_state[f"_slump_by_uid_date_{store}"] = _ig_date_pv
@@ -23426,8 +23451,9 @@ def show_auto_page(with_slump: bool = False) -> None:
                             _updated = True
                         # with_slump=True の場合、更新された画像にスランプグラフを合成
                         if _updated and with_slump:
-                            _s_uid_upd = st.session_state.get(f"_slump_by_uid_{store}")
-                            if _s_uid_upd:
+                            _po_upd = _other_panel_table_on(store)   # パネル＋表：グラフ0枚でパネルだけ付ける
+                            _s_uid_upd = {} if _po_upd else st.session_state.get(f"_slump_by_uid_{store}")
+                            if _s_uid_upd or _po_upd:
                                 _upd_tmpl = find_slump_template()
                                 _upd_bbb  = _find_slump_bg()
                                 _upd_ban2mac: dict[str, str] = {}
@@ -26301,11 +26327,13 @@ def show_auto_page(with_slump: bool = False) -> None:
 
                     # ── pisionデータ取得・スランプグラフ合成・output_dir上書き ──
                     _ig_api_key_exec = _get_pision_api_key()
-                    if not _ig_api_key_exec:
+                    _po_exec = _other_panel_table_on(store)   # パネル＋表：スランプは取得も描画もしない
+                    if not _ig_api_key_exec and not _po_exec:
                         _log("⚠️ スランプ: PISION_API_KEY が未設定のためスランプグラフをスキップ")
                     else:
                         _ig_date_exec = st.session_state.get(f"_inagawa_date_{store}", "")
-                        _log(f"📡 スランプ: pisionデータ取得中（日付={_ig_date_exec}）")
+                        _log("🖼️ パネル＋表で作成（スランプグラフなし）" if _po_exec
+                             else f"📡 スランプ: pisionデータ取得中（日付={_ig_date_exec}）")
                         try:
                             _ig_hall_id_exec = _other_hall_id(store)
                             _ig_all_hall_names: list[str] = []
@@ -26320,11 +26348,14 @@ def show_auto_page(with_slump: bool = False) -> None:
                             if not _ig_hall_id_exec:
                                 _log(f"⚠️ スランプ: '{store}' に対応するホールが見つかりません。pisionホール一覧: {_ig_all_hall_names}")
                             else:
-                                _log(f"✅ スランプ: ホール発見（hall_id={_ig_hall_id_exec}）")
+                                if not _po_exec:
+                                    _log(f"✅ スランプ: ホール発見（hall_id={_ig_hall_id_exec}）")
                                 # 速報キャッシュが同日付で存在する場合は優先使用（確定APIより新鮮なデータ）
                                 _rt_cached = st.session_state.get(f"_auto_tb_rt_items_{store}")
                                 _rt_cached_date = st.session_state.get(f"_auto_tb_rt_items_date_{store}", "")
-                                if _rt_cached and _rt_cached_date == _ig_date_exec:
+                                if _po_exec:
+                                    _ig_pision_exec = []
+                                elif _rt_cached and _rt_cached_date == _ig_date_exec:
                                     _ig_pision_exec = _rt_cached
                                     _log(f"✅ スランプ: 速報キャッシュ使用（{len(_ig_pision_exec)}台）")
                                 else:
@@ -26333,8 +26364,9 @@ def show_auto_page(with_slump: bool = False) -> None:
                                         _log(f"⚠️ スランプ: {_ig_date_exec} の確定データなし（404/未公開）")
                                     else:
                                         _log(f"✅ スランプ: 確定データ使用")
-                                if _ig_pision_exec:
-                                    _log(f"✅ スランプ: {len(_ig_pision_exec)}台分のデータ取得")
+                                if _ig_pision_exec or _po_exec:
+                                    if not _po_exec:
+                                        _log(f"✅ スランプ: {len(_ig_pision_exec)}台分のデータ取得")
                                     _slump_apply_names(_ig_pision_exec)
                                     _ig_by_uid_exec = {str(_it.get("unitId", "")): _it for _it in _ig_pision_exec}
                                     _ig_tmpl_exec = find_slump_template()
@@ -26438,7 +26470,8 @@ def show_auto_page(with_slump: bool = False) -> None:
                                                 _ig_composite.append((_side_fn_exec, _side_buf_exec.getvalue()))
                                             except Exception:
                                                 pass
-                                    _log(f"✅ スランプ: {_ig_slump_cnt}枚にスランプグラフを合成")
+                                    if not _po_exec:
+                                        _log(f"✅ スランプ: {_ig_slump_cnt}枚にスランプグラフを合成")
                                     # ⑥プレビューでチェックを外した画像は出力しない（縦/横 _side を個別に判定）
                                     _unchecked_bare_ig: set[str] = set()
                                     for _ppn_ig, _ in (st.session_state.get(f"auto_preview_imgs_{store}") or []):
@@ -37004,6 +37037,16 @@ def _composite_slump_onto_images(
     取得不可・テンプレ無しなら img_list をそのまま返す（表のみ）。"""
     ban2mac  = ban2mac or {}
     ban2diff = ban2diff or {}
+    if _other_panel_table_on(store):
+        # パネル＋表：スランプは取得も描画もせず、⑥⑦と同じパネルだけ付ける
+        _po_out: list[tuple[str, "Image.Image"]] = []
+        for _fn, _img in img_list:
+            _bare = re.sub(r"^\d{2}_", "", _fn)
+            _bans = ban_map.get(_bare, [])
+            _mn = _bare in ("ジャグラーシリーズ優秀台.jpg", "その他の優秀台ピックアップ.jpg") or _bare.startswith(("末尾", "バラエティ", "オススメ"))
+            _po_out.append((_fn, _other_apply_panel(store, _img, _bare, _bans, ban2mac, ban2diff, _mn)
+                            if _bans else _img))
+        return _po_out
     # pision uid 辞書を取得（キャッシュ優先・ただし日付が一致するときのみ再利用）
     _by_uid      = st.session_state.get(f"_slump_by_uid_{store}")
     _by_uid_date = st.session_state.get(f"_slump_by_uid_date_{store}")
@@ -39279,7 +39322,8 @@ def main() -> None:
                                           and not _other_slump_from_other(st.session_state.selected_store))
                         else "📍 **その他**")
             st.markdown(f"　→ **{_sloverse_label(st.session_state.selected_store)}**")
-            st.markdown("　→ **📊 スランプ付き結果**")
+            st.markdown("　→ **📊 結果ポスト用**" if _other_panel_table_on(st.session_state.selected_store)
+                        else "　→ **📊 スランプ付き結果**")
         elif page == "rote":
             st.markdown(f"📍 **{st.session_state.selected_store}**")
             st.markdown("　→ **📋 ローテ用**")

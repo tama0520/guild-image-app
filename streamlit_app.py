@@ -8985,8 +8985,8 @@ def format_result_memo_sections(
 _HONEY_POST_RESULT_STORES: "frozenset[str]" = frozenset({"新大久保", "モグ玄・新大久保", "モグ玄・上野新館"})
 
 # スランプ付き結果ポスト用の結果テキストを専用の固定構成で出す店舗（モグ玄・新宿歌舞伎町だけ）。
-# 日付 → 【 店名 】 → 『  』×3 → 🎯かぶぱポスト結果考察＋「・」×5 → ☆優秀機種 → 🔴高配分機種 → ♦並び → 🟨末尾
-# → 他単品多数 → 総差枚・平均差枚・勝率。機種は台番一覧と同じ（優秀機種＝zen_dai_list、高配分＝high_ratio_list の
+# 日付 → 【 店名 】 → 『  』×3 → 🎯かぶぱポスト結果考察＋「・」×5 → 🔶優秀機種 → 🔴高配分機種 → ♦並び → 🟨末尾
+# → 他単品多数。優秀機種は機種名だけで、下段の総差枚・平均差枚・勝率は出さない（2026-12-26）。機種は台番一覧と同じ（優秀機種＝zen_dai_list、高配分＝high_ratio_list の
 # 画像あり）。勝ち台数は差枚 > 0 の台（±0は含めない）。0件の見出しは出さない。
 _MOGU_KABU_RESULT_TEXT_STORES: "frozenset[str]" = frozenset({"モグ玄・新宿歌舞伎町"})
 _MOGU_KABU_RESULT_TEXT_NAME = "エスパス 新宿 歌舞伎 町"
@@ -9047,14 +9047,15 @@ def _mogu_kabu_report_text(date, zen_dai_list: list, high_ratio_list: list, nami
     out += [f"【 {_MOGU_KABU_RESULT_TEXT_NAME} 】", "", "", "『  』", "『  』", "『  』", ""]
     out += ["🎯かぶぱポスト結果考察", "・", "・", "・", "・", "・", ""]
 
-    def _avg_rows(items) -> list[str]:
+    def _avg_rows(items, name_only: bool = False) -> list[str]:
         # 〇機種名　平均+N枚　勝ち台数/設置台数。平均差枚の多い順（同値は機種名順）。
         # 機種名は画像タイトルと同じ表記（img_name があればそれ）
         _r = [(_a, _it.get("img_name") or _it["name"], _it) for _a, _it in items]
-        return [f"〇{_n}　平均{_fmt_diff(_a)}　{_it.get('count', 0)}/{_it.get('total', 0)}"
+        return [f"〇{_n}" if name_only else f"〇{_n}　平均{_fmt_diff(_a)}　{_it.get('count', 0)}/{_it.get('total', 0)}"
                 for _a, _n, _it in sorted(_r, key=lambda _p: (-_jk_val(_p[2], _p[0]), _p[1]))]
 
-    _zen = _avg_rows((int(_it.get("all_avg_diff", 0)), _it) for _it in zen_dai_list or [])
+    # 優秀機種は機種名だけ（掲載対象・順は平均差枚の多い順のまま。平均・勝ち台数は出さない）
+    _zen = _avg_rows(((int(_it.get("all_avg_diff", 0)), _it) for _it in zen_dai_list or []), name_only=True)
     _high = _avg_rows((_high_avg_of(_it), _it) for _it in high_ratio_list or [] if _it.get("has_image"))
     # 並び：1並び1行（nami_list の順のまま）。台番範囲はその並びの既存の ban_range。
     # 平均はその並びの台番（bans）の差枚を、総差枚と同じ diff_raw から int(round(平均)) で出す
@@ -9091,15 +9092,11 @@ def _mogu_kabu_report_text(date, zen_dai_list: list, high_ratio_list: list, nami
     # 差枚は総差枚と同じ diff_raw（台番一覧と同じ台）。「番台」はこの4Fの行だけに付ける
     _f4 = [f"・【{_r['ban']}番台】{_r['name']}→{_fmt_diff(_cap_disp(_r['diff']))}"
            for _r in _mogu_kabu_f4_rows(store_name, df, diff_raw)]
-    for _head, _rows in (("☆優秀機種", _zen), ("🔴高配分機種", _high), ("♦列", _retsu), ("♦並び", _nami),
+    for _head, _rows in (("🔶優秀機種", _zen), ("🔴高配分機種", _high), ("♦列", _retsu), ("♦並び", _nami),
                          ("🟨末尾", _sue), (_MOGU_KABU_F4_TITLE, _f4)):
         if _rows:
             out += [_head] + _rows + [""]
-    _st = _zendai_total_stat(diff_raw)
-    out += ["他単品多数", "→表でチェック", "", "", "",
-            f"総差枚　{_fmt_diff(_st['total_diff'] if _st else 0)}",
-            f"平均差枚　{_fmt_diff(_st['avg_diff'] if _st else 0)}",
-            f"勝率　{_st['win_count'] if _st else 0}/{_st['total_count'] if _st else 0}"]
+    out += ["他単品多数", "→表でチェック"]
     return "\n".join(out)
 
 

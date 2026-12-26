@@ -587,8 +587,11 @@ STORE_CONFIG: dict[str, dict] = {
     "西武新宿":     {},
     "新大久保":     {},
     "高田馬場":     {},
-    "上野本館":     {},
-    "上野新館":     {},
+    # slump_page の意味は下の秋葉原を参照。結果テキストは従来のまま（result_text_format は書かない）。
+    "上野本館":     {"slump_page": {"result_format": "panel_table", "diff_column": False,
+                                   "summary_bar": False}},
+    "上野新館":     {"slump_page": {"result_format": "panel_table", "diff_column": False,
+                                   "summary_bar": False}},
     "渋谷新館":     {"poster_extra_exclude": {"北斗転生2"},
                    "min7_machines": {"スマスロ北斗の拳", "東京喰種", "北斗転生2", "カバネリ海門決戦"},
                    # auto_page：結果ポスト用（page=auto）だけに効く設定。画像の3項目は秋葉原の slump_page と同じ。
@@ -596,7 +599,8 @@ STORE_CONFIG: dict[str, dict] = {
                    "auto_page": {"result_format": "panel_table", "diff_column": False,
                                  "summary_bar": False, "result_text_format": "simple_shibuya"}},
     "赤坂見附":     {},
-    "新小岩":       {},
+    "新小岩":       {"slump_page": {"result_format": "panel_table", "diff_column": False,
+                                   "summary_bar": False}},
     "溝の口本館":   {},
     "溝の口新館":   {},
     "稲毛":         {},
@@ -840,7 +844,7 @@ def _other_page_opt(store: str, key: str):
     """「その他」の結果ポスト（other_slump）だけに効く店舗別設定の値（未設定・対象外の入口は None）。
     YG用経由・スロバース用は None。YG用と二重所属の店舗は参照行に書き、
     「その他」から開いたとき（src=other）だけ効く。
-    エスパス店舗のスランプ付き結果ポスト（auto_slump）は STORE_CONFIG の slump_page を読む（現在は秋葉原だけ）。
+    エスパス店舗のスランプ付き結果ポスト（auto_slump）は STORE_CONFIG の slump_page を読む（秋葉原・上野本館・上野新館・新小岩）。
     結果ポスト用（auto）は STORE_CONFIG の auto_page を読む（現在は渋谷新館だけ）。"""
     try:
         _pg = st.session_state.get("page")
@@ -897,6 +901,12 @@ def _other_panel_table_on(store: str) -> bool:
     未設定の店舗・YG用経由・スロバース用は False（従来どおり）。
     YG用と二重所属の店舗は参照行に書き、「その他」から開いたとき（src=other）だけ効く。"""
     return _other_page_opt(store, "result_format") == "panel_table"
+
+
+def _slump_page_btn_label(store: str) -> str:
+    """機能選択画面の auto_slump ボタンの名前。slump_page を「パネル＋表」にした店舗だけ「結果ポスト用」。"""
+    return ("📊 結果ポスト用" if (STORE_CONFIG.get(store, {}).get("slump_page") or {}).get("result_format") == "panel_table"
+            else "📊 スランプ付き結果ポスト用")
 
 
 def _slump_panel_on(store: str) -> bool:
@@ -5663,7 +5673,7 @@ def show_sloverse_func_page() -> None:
 
 # 店舗の機能選択画面で「⚡ 結果ポスト用」ボタンだけを表示しない店舗。
 # 表示を消すだけで、結果ポスト用ページ（page=auto）・処理・ルーティングは残す（URLからは従来どおり開ける）。
-_AUTO_BTN_HIDE_STORES: "frozenset[str]" = frozenset({"上野本館", "上野新館"})
+_AUTO_BTN_HIDE_STORES: "frozenset[str]" = frozenset({"上野本館", "上野新館", "新小岩"})
 
 # 店舗の機能選択画面で「📰 記事用」ボタンだけを表示しない店舗。
 # 表示を消すだけで、記事用ページ（page=auto_article）・処理・保存データは残す（URLからは従来どおり開ける）。
@@ -5851,7 +5861,7 @@ def show_image_type_page() -> None:
                 # 残る2ボタンは他店舗と同じ横2列（スマホ幅では Streamlit の既定で縦に積まれる）
                 # 上野本館のローテ用は _ITYPE_BTN_HIDE で非表示（2026-11-12・ページ/処理は残す）
                 _itype_btn_grid(store, [
-                    ("📊 スランプ付き結果ポスト用", "auto_slump_btn", "auto_slump", False),
+                    (_slump_page_btn_label(store), "auto_slump_btn", "auto_slump", False),
                     ("📋 ローテ用", "rote_mode_btn", "rote", False),
                 ])
             else:
@@ -6030,7 +6040,7 @@ def show_image_type_page() -> None:
             if store in _AUTO_BTN_HIDE_STORES:
                 # 結果ポスト用(auto)のボタンだけ表示しない（ページ・処理・URLは残す）
                 if st.button(
-                    "📊 スランプ付き結果ポスト用",
+                    _slump_page_btn_label(store),
                     key="auto_slump_btn",
                     use_container_width=True,
                 ):
@@ -6039,7 +6049,7 @@ def show_image_type_page() -> None:
                 # 新小岩はスランプ付きを左（スマホでは先頭）に置く。キー・遷移先・色は同じ
                 # 稲毛のスランプ付きは _ITYPE_BTN_HIDE で非表示（2026-11-10・ページ/処理は残す）
                 _auto_b = ("⚡ 結果ポスト用", "auto_mode_btn", "auto", True)
-                _slump_b = ("📊 スランプ付き結果ポスト用", "auto_slump_btn", "auto_slump", False)
+                _slump_b = (_slump_page_btn_label(store), "auto_slump_btn", "auto_slump", False)
                 _itype_btn_grid(store, [_slump_b, _auto_b] if store in _SLUMP_FIRST_STORES
                                 else [_auto_b, _slump_b])
         elif store == "秋葉原":
@@ -23647,8 +23657,8 @@ def show_auto_page(with_slump: bool = False) -> None:
                                                     _upd_dyn_ban_map[_fn_upd] = _sk_upd
                                     else:
                                         _upd_dyn_ban_map["その他の優秀台ピックアップ.jpg"] = _son_bans_upd
-                                if not with_slump:
-                                    # 結果ポスト用（auto）：作り直した表に実際に載せた台でパネルを選ぶ
+                                if _panel_by_table_on(store):
+                                    # エスパスの「パネル＋表」：作り直した表に実際に載せた台でパネルを選ぶ
                                     _ov_p = locals().get("_ov_son")   # ジャグラー5台以下 → その他へ合流した表
                                     if _ov_p is not None and not _ov_p.empty:
                                         _upd_dyn_ban_map.pop("ジャグラーシリーズ優秀台.jpg", None)
@@ -26368,8 +26378,8 @@ def show_auto_page(with_slump: bool = False) -> None:
                                         _ig_bm_u[_fn_bmu] = _sk_bm
                         else:
                             _ig_bm_u["その他の優秀台ピックアップ.jpg"] = _sonota_bans_ig2
-                    if not with_slump:
-                        # 結果ポスト用（auto）：作り直した表に実際に載せた台でパネルを選ぶ（🔄と同じ）
+                    if _panel_by_table_on(store):
+                        # エスパスの「パネル＋表」：作り直した表に実際に載せた台でパネルを選ぶ（🔄と同じ）
                         _ov_p = locals().get("_ov_son")
                         if _ov_p is not None and not _ov_p.empty:
                             _ig_bm_u["その他の優秀台ピックアップ.jpg"] = [int(b) for b in _ov_p["台番"].dropna()]
@@ -37151,6 +37161,12 @@ def _other_panel_macs(bans: list, ban2mac: dict) -> list[str]:
     return _out
 
 
+def _panel_by_table_on(store: str) -> bool:
+    """🔄・⑦で作り直した表に実際に載せた台でパネルを選ぶか（エスパスの auto／auto_slump の「パネル＋表」）。
+    ジャグラーが5台以下でその他へ合流したときなどに、表とパネルの機種をそろえるため。"""
+    return st.session_state.get("page") in ("auto", "auto_slump") and _other_panel_table_on(store)
+
+
 def _other_apply_panel(store: str, img: "Image.Image", bare_fn: str, bans: list,
                        ban2mac: dict, ban2diff: dict, show_mn: bool) -> "Image.Image":
     """「その他」店舗のスランプ付き画像へ `バー + パネル + 表` を適用する。
@@ -37181,8 +37197,8 @@ def _other_apply_panel(store: str, img: "Image.Image", bare_fn: str, bans: list,
                 _mx = 2 if len(_regs) == 3 else 4
             else:
                 _names = _regs   # 1〜2機種は従来どおり横一列（未登録は繰り上げ済み）
-        elif show_mn and not _multi and st.session_state.get("page") == "auto":
-            # 結果ポスト用（auto・渋谷新館）：1機種だけの⑤オススメ画像などにも、その機種のパネルを付ける
+        elif show_mn and not _multi and _panel_by_table_on(store) and store != "秋葉原":
+            # 渋谷新館・上野本館・上野新館・新小岩：1機種だけの⑤オススメ画像などにも、その機種のパネルを付ける
             _narabi, _names = True, _other_panel_macs(bans, ban2mac)
         _out, _, _ = _insert_panel_under_bar(
             img, bare_fn, bans, ban2mac, ban2diff, show_mn, ("末尾" in bare_fn),

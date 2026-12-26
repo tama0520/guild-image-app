@@ -583,7 +583,10 @@ DEFAULT_STORE_CONFIG: dict = {
 # キーは STORES の店舗名と一致させること
 STORE_CONFIG: dict[str, dict] = {
     "新宿歌舞伎町": {},
-    "モグ玄・新宿歌舞伎町": {},
+    # slump2_page：結果ポスト用（page=auto_slump2）だけに効く設定（_other_page_opt で読む）。2項目は独立。
+    #   slump_image=False … スランプ画像を取得も生成もしない（一覧表の画像だけにする）
+    #   ban_list_columns="bonus" … 一覧表の列を 機種名｜台番｜回転数｜BIG｜REG｜AT にする（差枚数の列を外す）
+    "モグ玄・新宿歌舞伎町": {"slump2_page": {"slump_image": False, "ban_list_columns": "bonus"}},
     "西武新宿":     {},
     "新大久保":     {},
     "高田馬場":     {},
@@ -855,6 +858,8 @@ def _other_page_opt(store: str, key: str):
             return (STORE_CONFIG.get(store, {}).get("slump_page") or {}).get(key)
         if _pg == "auto":
             return (STORE_CONFIG.get(store, {}).get("auto_page") or {}).get(key)
+        if _pg == "auto_slump2":   # モグ玄・新宿歌舞伎町の結果ポスト用だけ（書かない店舗は None＝従来どおり）
+            return (STORE_CONFIG.get(store, {}).get("slump2_page") or {}).get(key)
         if _pg != "other_slump":
             return None
         _c = _other_store_cfg(store)
@@ -863,6 +868,54 @@ def _other_page_opt(store: str, key: str):
         return _c.get(key)
     except Exception:
         return None
+
+
+def _slump_image_off(store: str) -> bool:
+    """スランプ画像を取得も生成もしないか（slump2_page の slump_image=False。既定 False＝従来どおり）。
+    差枚の値・抽出・集計・結果テキストには関係しない（画像だけの設定）。"""
+    return _other_page_opt(store, "slump_image") is False
+
+
+def _bonus_cols_on(store: str) -> bool:
+    """一覧表の列を BIG・REG・AT にする画面か（slump2_page の ban_list_columns="bonus"）。"""
+    return _other_page_opt(store, "ban_list_columns") == "bonus"
+
+
+def _bonus_na_note(store: str, uploaded) -> None:
+    """BIG・REG・AT の列はあるが値が空の台番を、読み込んだ表そのものから控える（一覧表で空欄にするため）。
+    共通の normalize_df() は空を 0 にするので、その前の表を見る。_bonus_cols_on の画面だけ・同じ内容なら読み直さない。
+    読めないときは控えない（従来どおり 0 と表示）。差枚・抽出・集計・結果テキストには使わない。"""
+    if not _bonus_cols_on(store) or uploaded is None:
+        return
+    _key = f"_bonus_na_{store}"
+    try:
+        _sig = (uploaded.name, hashlib.md5(uploaded.getvalue()).hexdigest())
+        if (st.session_state.get(_key) or (None,))[0] == _sig:
+            return
+        _raw = _read_uploaded_df(uploaded)
+        _col = lambda _std: next((_a for _a in COLUMN_ALIASES[_std] if _a in _raw.columns), None)
+        _ban = pd.to_numeric(_raw[_col("台番")], errors="coerce")
+        _na = {}
+        for _k, _std in (("bb", "BB"), ("rb", "RB"), ("at", "AT")):
+            _c = _col(_std)
+            _na[_k] = (set() if _c is None else
+                       {int(_b) for _b in _ban[pd.to_numeric(_raw[_c], errors="coerce").isna()].dropna()})
+        st.session_state[_key] = (_sig, _na)
+    except Exception:
+        st.session_state.pop(_key, None)
+
+
+def _slump2_page_label(store: str) -> str:
+    """page=auto_slump2 の画面名。スランプ画像を作らない店舗だけ「結果ポスト用」。ページの識別子・キーは変えない。"""
+    return ("結果ポスト用" if (STORE_CONFIG.get(store, {}).get("slump2_page") or {}).get("slump_image") is False
+            else "スランプ付き結果ポスト用")
+
+
+def _old_slump_sheets(store: str, dir_path: str) -> "set[str]":
+    """スランプ画像を作らない画面で、出力フォルダに前から残っているスランプ一覧の名前（ZIP に入れない。ファイルは消さない）。"""
+    if not _slump_image_off(store) or not os.path.isdir(dir_path):
+        return set()
+    return {_f for _f in os.listdir(dir_path) if re.fullmatch(r"(\d{2}_)?" + re.escape(_MOGU_SHEET_FN), _f)}
 
 
 def _table_diff_col_off() -> bool:
@@ -5959,7 +6012,7 @@ def show_image_type_page() -> None:
             )
             # ローテ用は _ITYPE_BTN_HIDE で非表示（2026-11-11・ページ/処理は残す）
             _itype_btn_grid(store, [
-                ("📈 スランプ付き結果ポスト用", "auto_slump2_btn", "auto_slump2", False),
+                (f"📈 {_slump2_page_label(store)}", "auto_slump2_btn", "auto_slump2", False),
                 ("📋 ローテ用", "rote_mode_btn", "rote", False),
             ])
         elif store == "新宿歌舞伎町":
@@ -6598,11 +6651,12 @@ def _out_lock(final_dir: str, timeout: float = 60.0) -> "str | None":
             return None
 
 
-def _out_publish(work_dir: str, final_dir: str) -> "tuple[list, int, str | None]":
+def _out_publish(work_dir: str, final_dir: str, keep: "set[str] | None" = None) -> "tuple[list, int, str | None]":
     """作業フォルダの生成物を出力フォルダへ公開する。戻り値: (整理した前回分, 公開した数, 警告)。
     1) 前回の公開で記録した生成物のうち、大きさと更新時刻が記録どおりのものだけ消す
     2) 今回の生成物を上書きコピー（出力フォルダ側がリンク・フォルダの名前は書かない）
-    3) 今回公開したファイルを一覧に記録（隠しファイル）"""
+    3) 今回公開したファイルを一覧に記録（隠しファイル）
+    keep: 1) で消さない名前（出力フォルダ直下。既定 None＝従来どおり）"""
     import shutil
     os.makedirs(final_dir, exist_ok=True)
     _lp = _out_lock(final_dir)
@@ -6612,7 +6666,7 @@ def _out_publish(work_dir: str, final_dir: str) -> "tuple[list, int, str | None]
         if _lp:
             for _rel, (_sz, _mt) in sorted(_out_manifest_load(final_dir).items()):
                 _fp = _out_rel_ok(final_dir, _rel)
-                if not _fp or not os.path.isfile(_fp):
+                if not _fp or not os.path.isfile(_fp) or (keep and _rel in keep):
                     continue
                 _stt = os.stat(_fp)
                 if _stt.st_size != _sz or _stt.st_mtime_ns != _mt:
@@ -18099,6 +18153,10 @@ def _ban_list_blocks_from(df, zen_bans, high_bans, nami_groups, sue_map: dict,
         _rows[_b] = {"ban": _b, "name": str(_r.get("機種名", "")),
                      "games": None if pd.isna(_g) else int(_g),
                      "diff": 0 if pd.isna(_d) else int(_d)}
+        # BIG・REG・AT の回数（他店舗の表画像と同じ列 BB／RB／AT）。列が無い・欠損は None（0 とは区別）
+        for _k_bn, _c_bn in (("bb", "BB"), ("rb", "RB"), ("at", "AT")):
+            _v_bn = _r.get(_c_bn)
+            _rows[_b][_k_bn] = None if _v_bn is None or pd.isna(_v_bn) else int(_v_bn)
 
     def _rows_of(bans) -> list[dict]:
         return [_rows[_b] for _b in sorted({int(_x) for _x in bans}) if _b in _rows]
@@ -18223,7 +18281,8 @@ def draw_ban_list_image(title: str, blocks: list[dict], pool: "list | None" = No
                         single_col: bool = False, grow: bool = False,
                         title_fs: int = _BAN_LIST_TITLE_FS, hdr_fs: int = _BAN_LIST_FS,
                         name_gap: int = _BAN_LIST_GAP,
-                        width_ref: "list | None" = None) -> "Image.Image | None":
+                        width_ref: "list | None" = None,
+                        bonus_cols: bool = False) -> "Image.Image | None":
     """台番一覧を 25セル×3列で描く。高さは実際に描いた最下端で切り取り、最後に外周の黒枠を引く。
     罫線は1座標1本（同じ位置へ重ねない）。列の仕切りは各1本だけ。
     75セルを超えて載せられなかった行数は戻り値の info["ban_list_omitted"] に入れる。
@@ -18231,7 +18290,9 @@ def draw_ban_list_image(title: str, blocks: list[dict], pool: "list | None" = No
     single_col=True（📝・⑧📝）：1列だけで、載せる行数（見出し＋台）ぶんの高さ。空欄で埋めず上限なし。
     grow=True（_BAN_LIST_GROW_STORES）：3列のまま、優秀機種〜⑤（主要カテゴリ）が全件入る行数まで縦に伸ばす。
     行数は max(25, ceil(主要カテゴリの必要セル数/3)) から始め、配置ルールで入りきらなければ1行ずつ増やす。
-    単品ピックアップはその行数の残りセルだけへ入れ、単品のためには行数を増やさない。"""
+    単品ピックアップはその行数の残りセルだけへ入れ、単品のためには行数を増やさない。
+    bonus_cols=True（slump2_page の ban_list_columns="bonus"）：差枚数の列の代わりに BIG・REG・AT（回数）の3列を出す。
+    3列は同じ幅。マイナス台の赤い背景・赤文字は差枚数の列のものなので付けない。載せる台・順番・行数は変わらない。"""
     if not blocks and not pool:
         return None
     blocks = list(blocks)
@@ -18255,8 +18316,15 @@ def draw_ban_list_image(title: str, blocks: list[dict], pool: "list | None" = No
     def _tw(s: str, font=None) -> int:
         return int(math.ceil((font or f_body).getlength(s))) if s else 0
 
-    def _cells(r: dict) -> "tuple[str, str, str, str]":
+    # 回転数の右に出す列の見出し（既定は差枚数だけ）
+    _xh = ("BIG", "REG", "AT") if bonus_cols else ("差枚数",)
+
+    def _cells(r: dict) -> "tuple[str, ...]":
         _g = fmt_games(round_games(r["games"])) if r["games"] is not None else ""
+        if bonus_cols:
+            # 回数はそのまま（0回は「0」）。データが無いときだけ空欄
+            return (r["name"], str(r["ban"]), _g,
+                    *("" if r.get(_k) is None else str(r[_k]) for _k in ("bb", "rb", "at")))
         return r["name"], str(r["ban"]), _g, fmt_diff(_cap_disp(r["diff"]))
 
     _all = [_cells(_c[2]) for _col in cols for _c in _col if _c[0] == "row"]
@@ -18268,14 +18336,16 @@ def draw_ban_list_image(title: str, blocks: list[dict], pool: "list | None" = No
     # 台番・回転数・差枚数の列：数字は右揃えのまま、数字の幅の中心へ見出しを左右中央で置く
     ban_dw = max([_tw(_c[1]) for _c in _all] + [0])
     games_dw = max([_tw(_c[2]) for _c in _all] + [0])
-    diff_dw = max([_tw(_c[3]) for _c in _all] + [0])
+    # 差枚数（または BIG・REG・AT）の数字の幅。列ごとに持ち、見出しを数字の中心へ置く
+    x_dw = [max([_tw(_c[3 + _n]) for _c in _all] + [0]) for _n in range(len(_xh))]
     ban_w = max(ban_dw, _tw("台番"))
     games_w = max(games_dw, _tw("回転数"))
-    diff_w = max(diff_dw, _tw("差枚数"))
+    # BIG・REG・AT は3列とも同じ幅（見出しは実際に描く大きさで測り、横幅を必要な分だけにする）
+    diff_w = max(x_dw + [_tw(_h, f_hdr if bonus_cols else None) for _h in _xh])
     # 見出し行の左（ブロック名）は台番の見出しへ重ねない
     name_w = max([_tw(_c[0]) for _c in _all] + [_tw(_t, f_hdr) for _t in _hdrs] + [0])
     G, P, LW, FW, RH = _BAN_LIST_GAP, _BAN_LIST_PAD, _BAN_LIST_LW, _BAN_LIST_FRAME_W, _BAN_LIST_ROW_H
-    col_w = P + name_w + name_gap + ban_w + G + games_w + G + diff_w + P
+    col_w = P + name_w + name_gap + ban_w + G + games_w + len(_xh) * (G + diff_w) + P
     W = FW + NC * col_w + (NC - 1) * LW + FW
     _tmax = max(len(_c) for _c in cols)
     H_canvas = _BAN_LIST_TITLE_H + _tmax * RH + 200
@@ -18317,7 +18387,8 @@ def draw_ban_list_image(title: str, blocks: list[dict], pool: "list | None" = No
         x_diff_l = x_games_l + games_w + G
         x_ban_r = x_ban_l + (ban_w + ban_dw) // 2
         x_games_r = x_games_l + (games_w + games_dw) // 2
-        x_diff_r = x_diff_l + (diff_w + diff_dw) // 2
+        # 右側の列（差枚数、または BIG・REG・AT）の右端。数字は右揃え・見出しは数字の幅の中心
+        x_xr = [x_diff_l + _n * (diff_w + G) + (diff_w + _dw) // 2 for _n, _dw in enumerate(x_dw)]
         y = _BAN_LIST_TITLE_H
         prev = None   # 直前のデータ行 (bi, 行, 塊番号, 行番号)
         for _i, _it in enumerate(items):
@@ -18327,7 +18398,8 @@ def draw_ban_list_image(title: str, blocks: list[dict], pool: "list | None" = No
                 _text(x0 + P, y, _b["title"], "white", font=f_hdr)
                 _text(0, y, "台番", "white", center_x=x_ban_r - ban_dw / 2, font=f_hdr)
                 _text(0, y, "回転数", "white", center_x=x_games_r - games_dw / 2, font=f_hdr)
-                _text(0, y, "差枚数", "white", center_x=x_diff_r - diff_dw / 2, font=f_hdr)
+                for _h, _xr, _dw in zip(_xh, x_xr, x_dw):
+                    _text(0, y, _h, "white", center_x=_xr - _dw / 2, font=f_hdr)
                 if _i > 0:
                     _hlines.add((y, x0, x0 + col_w - 1))
                 prev = None
@@ -18336,13 +18408,14 @@ def draw_ban_list_image(title: str, blocks: list[dict], pool: "list | None" = No
                 _r, _ri = _it[2], _it[3]
                 dr.rectangle([x0, y, x0 + col_w - 1, y + RH - 1], fill=_BAN_LIST_ROW_BG[_ri % 2])
                 _c = _cells(_r)
-                _minus = _r["diff"] < 0
+                _minus = _r["diff"] < 0 and not bonus_cols
                 if _minus:
                     dr.rectangle([x_games_l + games_w + G // 2, y, x0 + col_w - 1, y + RH - 1], fill=_BAN_LIST_MINUS_BG)
                 _text(x0 + P, y, _c[0], _BAN_LIST_TEXT)
                 _text(0, y, _c[1], _BAN_LIST_TEXT, right_x=x_ban_r)
                 _text(0, y, _c[2], _BAN_LIST_TEXT, right_x=x_games_r)
-                _text(0, y, _c[3], _BAN_LIST_MINUS_FG if _minus else _BAN_LIST_TEXT, right_x=x_diff_r)
+                for _v, _xr in zip(_c[3:], x_xr):
+                    _text(0, y, _v, _BAN_LIST_MINUS_FG if _minus else _BAN_LIST_TEXT, right_x=_xr)
                 _sep = _b["sep"]
                 if prev is not None and _sep is not None and prev[0] == _it[1]:
                     _new = (_r["name"] != prev[1]["name"]) if _sep == "machine" else (_it[4] != prev[2])
@@ -19479,6 +19552,7 @@ def show_auto_page(with_slump: bool = False) -> None:
     if with_slump:
         _slump_label = ("かぶぱポストの結果" if _is_kabupa_pg
                         else "結果ポスト用（パネル＋表）" if _other_panel_table_on(store)
+                        else "結果ポスト用" if _slump_image_off(store)
                         else "スランプ付き結果ポスト用")
         st.markdown(f"## 【{_sloverse_label(store)}】{_slump_label}")
     else:
@@ -19660,9 +19734,9 @@ def show_auto_page(with_slump: bool = False) -> None:
                         "機種名":   it.get("_machineName") or it.get("_convertedName") or it.get("displayName") or "",
                         "差枚":     it.get("diff", 0),
                         "ゲーム数": it.get("games", 0),
-                        "BB":       it.get("bb", 0),
-                        "RB":       it.get("rb", 0),
-                        "AT":       it.get("art", 0),
+                        "BB":       it.get("bb", None if _bonus_cols_on(store) else 0),
+                        "RB":       it.get("rb", None if _bonus_cols_on(store) else 0),
+                        "AT":       it.get("art", None if _bonus_cols_on(store) else 0),
                     }
                     for it in items
                 ]
@@ -19785,9 +19859,10 @@ def show_auto_page(with_slump: bool = False) -> None:
                             "機種名":   item.get("_machineName") or item.get("_convertedName") or item.get("displayName") or "",
                             "差枚":     item.get("diff", 0),
                             "ゲーム数": item.get("games", 0),
-                            "BB":       item.get("bb", 0),
-                            "RB":       item.get("rb", 0),
-                            "AT":       item.get("art", 0),
+                            # 項目が無い台は、BIG・REG・AT を出す画面だけ空のまま渡す（他の画面は従来どおり 0）
+                            "BB":       item.get("bb", None if _bonus_cols_on(store) else 0),
+                            "RB":       item.get("rb", None if _bonus_cols_on(store) else 0),
+                            "AT":       item.get("art", None if _bonus_cols_on(store) else 0),
                         }
                         for item in _tb_fetched
                     ]
@@ -19829,11 +19904,13 @@ def show_auto_page(with_slump: bool = False) -> None:
                                                 _sg_df[_sg_ncol]):
                                 if pd.notna(_bv) and pd.notna(_nv):
                                     _sg_nmap[str(int(_bv))] = str(_nv).strip()
-                        _sg_items = _sg_fetch_items(_sg_hid, _tb_date_str, _sg_nmap)
-                        if not _sg_items:
+                        # スランプ画像を作らない画面は、表データ（xlsx）だけ取得する
+                        _sg_tbl_only = _slump_image_off(store)
+                        _sg_items = [] if _sg_tbl_only else _sg_fetch_items(_sg_hid, _tb_date_str, _sg_nmap)
+                        if not _sg_items and not _sg_tbl_only:
                             raise _SGError("サイトからスランプデータを取得できませんでした。")
                         _sg_ibans = {str(_it.get("unitId")) for _it in _sg_items}
-                        if _sg_bans != _sg_ibans:
+                        if _sg_bans != _sg_ibans and not _sg_tbl_only:
                             raise _SGError(
                                 f"表データ（{len(_sg_bans)}台）とスランプデータ（{len(_sg_ibans)}台）の"
                                 "台番が一致しませんでした。時間をおいて再取得してください。")
@@ -19890,6 +19967,7 @@ def show_auto_page(with_slump: bool = False) -> None:
 
     # 同じExcelが再アップロードされたら前回の入力値を復元（rerunなし・同レンダリング内で反映）
     if uploaded is not None:
+        _bonus_na_note(store, uploaded)   # BIG・REG・AT が空の台番を控える（対象の画面だけ）
         st.session_state["auto_current_excel"] = uploaded.name
         # ②を日付単位で扱う店舗（新小岩）は、②の session_state が現在Excelの値で
         # あることを保存・描画より前に必ず保証する。_auto_prev_excel だけを見ると、
@@ -21826,7 +21904,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                         _pv_ban_map.update(_rec_ban_map)
                         _ig_api_key_pv = _get_pision_api_key()
                         _po_pv = _other_panel_table_on(store)   # パネル＋表：スランプは取得も描画もしない
-                        if (_ig_api_key_pv or _po_pv) and _pv_ban_map:
+                        if (_ig_api_key_pv or _po_pv) and _pv_ban_map and not _slump_image_off(store):
                             _ig_date_pv = st.session_state.get(f"_inagawa_date_{store}", "")
                             if not _ig_date_pv:
                                 _ig_rd_pv = _prev_result.get("date")
@@ -22631,7 +22709,8 @@ def show_auto_page(with_slump: bool = False) -> None:
                 st.rerun()
         else:
             if _mogu_kabu_slump_on():
-                st.caption("📋 台番一覧・スランプ一覧のプレビュー（紫系の表画像は作りません）")
+                st.caption("📋 台番一覧のプレビュー" if _slump_image_off(store)
+                           else "📋 台番一覧・スランプ一覧のプレビュー（紫系の表画像は作りません）")
             else:
                 st.caption(f"📋 {len(_auto_previews)}枚の画像プレビュー　チェックした画像のみ生成されます")
             # 🎯掲載台パネルの二重描画防止（同名プレビューが並んだ際のキー衝突対策）
@@ -23667,7 +23746,8 @@ def show_auto_page(with_slump: bool = False) -> None:
                         # with_slump=True の場合、更新された画像にスランプグラフを合成
                         if _updated and _img_merge:
                             _po_upd = _other_panel_table_on(store)   # パネル＋表：グラフ0枚でパネルだけ付ける
-                            _s_uid_upd = {} if _po_upd else st.session_state.get(f"_slump_by_uid_{store}")
+                            _s_uid_upd = ({} if _po_upd or _slump_image_off(store)
+                                          else st.session_state.get(f"_slump_by_uid_{store}"))
                             if _s_uid_upd or _po_upd:
                                 _upd_tmpl = find_slump_template()
                                 _upd_bbb  = _find_slump_bg()
@@ -24490,7 +24570,8 @@ def show_auto_page(with_slump: bool = False) -> None:
                                          _ban_list_machine_names(_df_exec_m),
                                          _ban_list_sonota_names(sonota_extra_title), log=_m_log)
                         _rm_stale_image(output_dir, _BAN_LIST_FN)
-                        _rm_stale_image(output_dir, _MOGU_SHEET_FN)
+                        if not _slump_image_off(store):   # スランプ画像を作らないときは、前に保存した分も消さない
+                            _rm_stale_image(output_dir, _MOGU_SHEET_FN)
                         _mk_bl_em, _mk_ss_em = _mogu_kabu_lists_manual(
                             store, _df_exec_m, uploaded.name, _m_exec_ban_map_e, _bl_kind_e,
                             retsu_ranges if retsu_ok else [], recommended_blocks)
@@ -24821,9 +24902,10 @@ def show_auto_page(with_slump: bool = False) -> None:
             if not _IS_CLOUD:
                 st.info(f"📁 `{output_dir}`")
             if os.path.isdir(output_dir):
+                _m_old_ss = _old_slump_sheets(store, output_dir)   # 前に保存したスランプ一覧（今回の生成物ではない）
                 _m_imgs = sorted(
                     f for f in os.listdir(output_dir)
-                    if f.lower().endswith((".png", ".jpg", ".jpeg"))
+                    if f.lower().endswith((".png", ".jpg", ".jpeg")) and f not in _m_old_ss
                 )
                 if _m_imgs:
                     for _mf in _m_imgs:
@@ -24863,7 +24945,7 @@ def show_auto_page(with_slump: bool = False) -> None:
             """, height=_h_m)
             if os.path.isdir(output_dir):
                 try:
-                    _m_zip_data = _make_zip_bytes(output_dir, exclude=_OUT_EXCLUDE)
+                    _m_zip_data = _make_zip_bytes(output_dir, exclude=_OUT_EXCLUDE | _old_slump_sheets(store, output_dir))
                     if _IS_CLOUD:
                         if _auto_zip_slot is not None:
                             with _auto_zip_slot:
@@ -26559,7 +26641,9 @@ def show_auto_page(with_slump: bool = False) -> None:
                     # ── pisionデータ取得・スランプグラフ合成・output_dir上書き ──
                     _ig_api_key_exec = _get_pision_api_key()
                     _po_exec = _other_panel_table_on(store)   # パネル＋表：スランプは取得も描画もしない
-                    if not _ig_api_key_exec and not _po_exec:
+                    if _slump_image_off(store):
+                        _log("🖼️ 台番一覧だけ作成（スランプ画像なし）")
+                    elif not _ig_api_key_exec and not _po_exec:
                         _log("⚠️ スランプ: PISION_API_KEY が未設定のためスランプグラフをスキップ")
                     else:
                         _ig_date_exec = st.session_state.get(f"_inagawa_date_{store}", "")
@@ -26999,7 +27083,8 @@ def show_auto_page(with_slump: bool = False) -> None:
 
             # ── 作業フォルダの生成物を出力フォルダへ公開（前回の公開分だけを整理）──
             if _out_final_dir:
-                _pub_rm, _pub_n, _pub_warn = _out_publish(output_dir, _out_final_dir)
+                _pub_rm, _pub_n, _pub_warn = _out_publish(
+                    output_dir, _out_final_dir, keep=_old_slump_sheets(store, _out_final_dir))
                 if _pub_warn:
                     st.warning(f"⚠️ {_pub_warn}")
                 if _pub_rm:
@@ -27008,7 +27093,7 @@ def show_auto_page(with_slump: bool = False) -> None:
             # ── ZIPデータをセッションに保存（ボタン直下スロットへ後で表示）──
             if os.path.isdir(output_dir):
                 try:
-                    _zip_data = _make_zip_bytes(output_dir, exclude=_OUT_EXCLUDE)
+                    _zip_data = _make_zip_bytes(output_dir, exclude=_OUT_EXCLUDE | _old_slump_sheets(store, output_dir))
                     if _IS_CLOUD:
                         st.session_state[f"_auto_zip_data_{store}"] = _zip_data
                         st.session_state[f"_auto_zip_stem_{store}"] = dir_stem
@@ -37288,6 +37373,8 @@ def _composite_slump_onto_images(
     """記入部分等の画像リストにスランプグラフを合成して返す。
     pision データは _slump_by_uid_{store} キャッシュ→速報キャッシュ→fetch の順で取得。
     取得不可・テンプレ無しなら img_list をそのまま返す（表のみ）。"""
+    if _slump_image_off(store):
+        return img_list   # 一覧表だけの画面：スランプは取得も描画もしない
     ban2mac  = ban2mac or {}
     ban2diff = ban2diff or {}
     if _other_panel_table_on(store):
@@ -37735,6 +37822,13 @@ def _mogu_kabu_lists(store: str, d, df, zen, high, nami, sue_map: dict, rec_map:
         extra_map[_f4_fn] = [_r["ban"] for _r in _f4]
     blocks, pool = _ban_list_blocks_from(df, zen, high, nami, sue_map, rec_map, jug_bans=jug,
                                          retsu_map=col_map, extra_map=extra_map, single_bans=single_bans)
+    # BIG・REG・AT の値が空だった台は空欄にする（_bonus_na_note で控えた台番。0回は 0 のまま）
+    if _bonus_cols_on(store):
+        _na = (st.session_state.get(f"_bonus_na_{store}") or (None, {}))[1]
+        for _r in [_x for _b in blocks for _a in _b["atoms"] for _x in _a] + list(pool):
+            for _k_na, _bans_na in _na.items():
+                if _r["ban"] in _bans_na:
+                    _r[_k_na] = None
     # 列仕掛けは並びと同じく見出し「列」の1ブロックにまとめる（機種ごとの「〜(列仕掛け)」ブロックにしない）。
     # 1入力＝1かたまり・かたまりの間に区切り線（並びと同じ sep="group"）。台番一覧・スランプ一覧で共通
     # かたまりの順は高配分・並びと同じく台番の若い順（各かたまりの最小台番の昇順。かたまり内は台番昇順のまま）
@@ -37814,7 +37908,11 @@ def _mogu_kabu_lists(store: str, d, df, zen, high, nami, sue_map: dict, rec_map:
         _b["color"] = _MOGU_KABU_KIND_COLORS.get(_b["kind"], _b["color"])
     # タイトルは「M/D　エスパス{店名}」だけ（「・台番一覧」は付けない）
     _title = (f"{d.month}/{d.day}　" if d is not None else "") + f"エスパス{_data_store(store)}"
-    _bl = draw_ban_list_image(_title, blocks, pool, grow=True, **_BAN_LIST_STYLE.get(store, {}))
+    _bl = draw_ban_list_image(_title, blocks, pool, grow=True,
+                              bonus_cols=_bonus_cols_on(store),
+                              **_BAN_LIST_STYLE.get(store, {}))
+    if _slump_image_off(store):
+        return _bl, []
     # スランプ一覧の単品ピックアップは台番一覧に実際に載った台（🔍・⑧は残りセルの自動補充、📝は記入した単品）
     _single = list((_bl.info.get("ban_list_single_rows") if _bl is not None else None) or [])
     _sheet = [_b for _b in blocks if _b["kind"] != "single"]
@@ -37852,7 +37950,7 @@ def _mogu_kabu_lists_result(store: str, result: dict, sue_map: dict, rec_ban_map
 
 def _mogu_kabu_by_uid(store: str, date_str: str) -> "dict | None":
     """📝・⑧📝のスランプ一覧用の pision 台別データ（_composite_slump_onto_images と同じ取得・キャッシュ）。"""
-    if not date_str:
+    if not date_str or _slump_image_off(store):
         return None
     _composite_slump_onto_images([], {}, store, date_str=date_str)
     if st.session_state.get(f"_slump_by_uid_date_{store}") == date_str:
@@ -39552,7 +39650,8 @@ def main() -> None:
             st.markdown(f"　→ **{_bc_slump}**")
         elif page == "auto_slump2":
             st.markdown(f"📍 **{st.session_state.selected_store}**")
-            st.markdown("　→ **📈 スランプ付き結果**")
+            st.markdown("　→ **📈 結果ポスト用**" if _slump_image_off(st.session_state.selected_store)
+                        else "　→ **📈 スランプ付き結果**")
         elif page == "other":
             st.markdown("📍 **その他**")
         elif page == "yg":

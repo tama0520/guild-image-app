@@ -587,9 +587,9 @@ STORE_CONFIG: dict[str, dict] = {
     "西武新宿":     {},
     "新大久保":     {},
     "高田馬場":     {},
-    # slump_page の意味は下の秋葉原を参照。上野本館・上野新館の結果テキストは従来のまま（result_text_format は書かない）。
+    # slump_page の意味は下の秋葉原を参照。上野新館の結果テキストは従来のまま（result_text_format は書かない）。
     "上野本館":     {"slump_page": {"result_format": "panel_table", "diff_column": False,
-                                   "summary_bar": False}},
+                                   "summary_bar": False, "result_text_format": "simple_ueno_honkan"}},
     "上野新館":     {"slump_page": {"result_format": "panel_table", "diff_column": False,
                                    "summary_bar": False}},
     "渋谷新館":     {"poster_extra_exclude": {"北斗転生2"},
@@ -899,6 +899,12 @@ def _result_text_shinkoiwa(store: str) -> bool:
     """新小岩固有の簡略版（"result_text_format": "simple_shinkoiwa"）か。仕掛け・その他の優秀台は simple と同じで、
     ⑤オススメ機種の欄だけ、枠ごとの固定見出し（_SHINKOIWA_REC_TITLES）と「・機種名」＋1台1行の台番にする。"""
     return _other_page_opt(store, "result_text_format") == "simple_shinkoiwa"
+
+
+def _result_text_ueno_honkan(store: str) -> bool:
+    """上野本館固有の簡略版（"result_text_format": "simple_ueno_honkan"）か。書き方は simple_shinkoiwa と同じで、
+    ⑤オススメ機種の見出しだけは固定せず、従来どおり枠のタイトルをそのまま使う（使用中の全枠に適用）。"""
+    return _other_page_opt(store, "result_text_format") == "simple_ueno_honkan"
 
 
 # simple_shinkoiwa の⑤の見出し（⑤の1枠目〜5枠目の順）。結果テキストだけに使い、画像・設定画面のタイトルは変えない。
@@ -9145,7 +9151,7 @@ def generate_recommended_result_text(
     各ブロックが「{section_emoji}{title}の優秀台」セクションになる。
     names_only: 簡略版（_result_text_simple）だけ True。見出しと「・機種名」だけにする（対象機種・順番は同じ）。
     no_diff: 渋谷新館固有の簡略版（_result_text_shibuya）だけ True。台番は残し、枚数だけを書かない。
-    fixed_titles: 新小岩固有の簡略版（_result_text_shinkoiwa）だけ渡す。その枠番号のブロックは固定見出しで、
+    fixed_titles: 新小岩・上野本館固有の簡略版だけ渡す。その枠番号のブロックは固定見出し（""なら枠のタイトルのまま）で、
       「・機種名」と台番だけを空行なしで並べる。集計値だけの欄（block_summaries）は出さず、台番が1台も
       ない機種は載せない（台番のある機種が1つもない枠は見出しも出さない）。枠番号が範囲外なら従来の書式。"""
     name_map, _ = load_name_map()
@@ -9209,7 +9215,8 @@ def generate_recommended_result_text(
             continue
         if _fixed:
             if machine_parts:
-                sections.append(f"{_sec_emoji}{fixed_titles[i]}\n" + "\n".join(machine_parts))
+                _ft = fixed_titles[i] or (title if title.endswith("の優秀台") else f"{title}の優秀台")
+                sections.append(f"{_sec_emoji}{_ft}\n" + "\n".join(machine_parts))
             continue
         clean_title = title[:-len("の優秀台")] if title.endswith("の優秀台") else title
         _block_header_names = _rec_cfg.get("block_header_names", {})
@@ -10331,7 +10338,8 @@ def generate_report_text(
         f"{e1}全台系、並び、優秀台を確認！",
         "",
     ]
-    if _result_text_simple(store_name) or _result_text_shinkoiwa(store_name):
+    if (_result_text_simple(store_name) or _result_text_shinkoiwa(store_name)
+            or _result_text_ueno_honkan(store_name)):
         return "\n".join(parts + [_simple_report_text()])
     if store_name == "渋谷新館":
         parts += [
@@ -26902,10 +26910,12 @@ def show_auto_page(with_slump: bool = False) -> None:
                         store_name=store,
                         block_summaries=_rec_blk_sums or None,
                         # 新小岩は auto / auto_slump の両方で機種名の行頭を「・」にする
-                        plain_head=(store in _REC_PLAIN_HEAD_STORES),
+                        plain_head=(store in _REC_PLAIN_HEAD_STORES or _result_text_ueno_honkan(store)),
                         names_only=_result_text_simple(store),
                         no_diff=_result_text_shibuya(store),
-                        fixed_titles=(_SHINKOIWA_REC_TITLES if _result_text_shinkoiwa(store) else ()),
+                        fixed_titles=(_SHINKOIWA_REC_TITLES if _result_text_shinkoiwa(store)
+                                      else ("",) * len(recommended_blocks) if _result_text_ueno_honkan(store)
+                                      else ()),
                     )
                     if _rec_text:
                         report_text = insert_formatted_result_before_other_picks(report_text, _rec_text, store)

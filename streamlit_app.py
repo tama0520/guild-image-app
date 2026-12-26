@@ -582,7 +582,9 @@ DEFAULT_STORE_CONFIG: dict = {
 # 店舗別オーバーライド（空 dict = デフォルト設定をそのまま使用）
 # キーは STORES の店舗名と一致させること
 STORE_CONFIG: dict[str, dict] = {
-    "新宿歌舞伎町": {},
+    # article_page：記事用（page=auto_article）だけに効く画像の設定。3項目の意味は秋葉原の slump_page と同じ
+    # （機種パネル＋表・スランプなし／差枚数の列なし／ピンクバーなし）。文章・抽出・集計は変えない。
+    "新宿歌舞伎町": {"article_page": {"result_format": "panel_table", "diff_column": False, "summary_bar": False}},
     # slump2_page：結果ポスト用（page=auto_slump2）だけに効く設定（_other_page_opt で読む）。2項目は独立。
     #   slump_image=False … スランプ画像を取得も生成もしない（一覧表の画像だけにする）
     #   ban_list_columns="bonus" … 一覧表の列を 機種名｜台番｜回転数｜BIG｜REG｜AT にする（差枚数の列を外す）
@@ -853,7 +855,8 @@ def _other_page_opt(store: str, key: str):
     YG用経由・スロバース用は None。YG用と二重所属の店舗は参照行に書き、
     「その他」から開いたとき（src=other）だけ効く。
     エスパス店舗のスランプ付き結果ポスト（auto_slump）は STORE_CONFIG の slump_page を読む（秋葉原・上野本館・上野新館・新小岩）。
-    結果ポスト用（auto）は STORE_CONFIG の auto_page を読む（渋谷新館・赤坂見附・稲毛）。"""
+    結果ポスト用（auto）は STORE_CONFIG の auto_page を読む（渋谷新館・赤坂見附・稲毛）。
+    記事用（auto_article）は STORE_CONFIG の article_page を読む（新宿歌舞伎町）。"""
     try:
         _pg = st.session_state.get("page")
         if _pg == "auto_slump":
@@ -862,6 +865,8 @@ def _other_page_opt(store: str, key: str):
             return (STORE_CONFIG.get(store, {}).get("auto_page") or {}).get(key)
         if _pg == "auto_slump2":   # モグ玄・新宿歌舞伎町の結果ポスト用だけ（書かない店舗は None＝従来どおり）
             return (STORE_CONFIG.get(store, {}).get("slump2_page") or {}).get(key)
+        if _pg == "auto_article":   # 記事用（新宿歌舞伎町だけ。書かない店舗は None＝従来どおり）
+            return (STORE_CONFIG.get(store, {}).get("article_page") or {}).get(key)
         if _pg != "other_slump":
             return None
         _c = _other_store_cfg(store)
@@ -28996,7 +29001,8 @@ def show_auto_article_page() -> None:
 
                     # ── スランプグラフ合成（プレビュー）────────────────────────
                     _pv_api_key_sl = _get_pision_api_key()
-                    if _pv_api_key_sl and _art_pr.get("ok") and _art_pil:
+                    _po_pv2 = _other_panel_table_on(store)   # パネル＋表：スランプは取得も描画もしない
+                    if (_pv_api_key_sl or _po_pv2) and _art_pr.get("ok") and _art_pil:
                         _pv_pr_df  = _art_pr.get("df")
                         _pv_pr_di  = _art_pr.get("diff_raw")
                         _pv_rd_sl  = _art_pr.get("date")
@@ -29079,7 +29085,9 @@ def show_auto_article_page() -> None:
                             _pv_rt_cached = st.session_state.get(f"_art_tb_rt_items_{store}")
                             _pv_rt_date   = st.session_state.get(f"_art_tb_rt_items_date_{store}", "")
                             _pv_pision_sl = None
-                            if _pv_rt_cached and _pv_rt_date == _pv_date_sl:
+                            if _po_pv2:
+                                _pv_pision_sl = []
+                            elif _pv_rt_cached and _pv_rt_date == _pv_date_sl:
                                 _pv_pision_sl = _pv_rt_cached
                             else:
                                 _pv_halls_sl = fetch_pision_halls(_pv_api_key_sl)
@@ -29093,7 +29101,7 @@ def show_auto_article_page() -> None:
                                     _pv_pision_sl = fetch_pision_results(_pv_api_key_sl, _pv_hall_id_sl, _pv_date_sl)
                                     if _pv_pision_sl:
                                         _slump_apply_names(_pv_pision_sl)
-                            if _pv_pision_sl:
+                            if _pv_pision_sl or _po_pv2:
                                 _pv_by_uid   = {str(_it.get("unitId", "")): _it for _it in _pv_pision_sl}
                                 _pv_tmpl_sl  = find_slump_template()
                                 _pv_bgg_sl   = _find_slump_bg()
@@ -29109,7 +29117,7 @@ def show_auto_article_page() -> None:
                                                     _pv_ban2diff[_bs_pv] = int(_pv_pr_di.loc[_idx_pv])
                                                 except Exception:
                                                     pass
-                                if _pv_tmpl_sl is not None:
+                                if _pv_tmpl_sl is not None or _po_pv2:
                                     _merged_pil: list[tuple[str, "Image.Image"]] = []
                                     _art_gap_meta_pv: dict[str, dict] = {}  # ⑦液晶セレクタ用
                                     _art_gap_base_pv: dict[str, dict] = {}  # 液晶選び直しの即時再合成用
@@ -29678,7 +29686,8 @@ def show_auto_article_page() -> None:
                         if _aup:
                             # スランプグラフ合成（その他を更新後）
                             _upd_api_sl = _get_pision_api_key()
-                            if _upd_api_sl and _upd_bm:
+                            _po_u = _other_panel_table_on(store)   # パネル＋表：グラフ0枚でパネルだけ付ける
+                            if (_upd_api_sl or _po_u) and _upd_bm:
                                 try:
                                     _upd_rt_c  = st.session_state.get(f"_art_tb_rt_items_{store}")
                                     _upd_rt_d  = st.session_state.get(f"_art_tb_rt_items_date_{store}", "")
@@ -29686,7 +29695,9 @@ def show_auto_article_page() -> None:
                                     _upd_datesl = (_upd_dtk.strftime("%Y-%m-%d") if hasattr(_upd_dtk, "strftime")
                                                    else str(_upd_dtk or ""))
                                     _upd_pision = None
-                                    if _upd_rt_c and _upd_rt_d == _upd_datesl:
+                                    if _po_u:
+                                        _upd_pision = []
+                                    elif _upd_rt_c and _upd_rt_d == _upd_datesl:
                                         _upd_pision = _upd_rt_c
                                     else:
                                         _upd_halls = fetch_pision_halls(_upd_api_sl)
@@ -29700,7 +29711,7 @@ def show_auto_article_page() -> None:
                                             _upd_pision = fetch_pision_results(_upd_api_sl, _upd_hid, _upd_datesl)
                                             if _upd_pision:
                                                 _slump_apply_names(_upd_pision)
-                                    if _upd_pision:
+                                    if _upd_pision or _po_u:
                                         _upd_by_uid  = {str(_it.get("unitId", "")): _it for _it in _upd_pision}
                                         _upd_tmpl    = find_slump_template()
                                         _upd_bgg     = _find_slump_bg()
@@ -29715,7 +29726,7 @@ def show_auto_article_page() -> None:
                                                         _upd_b2diff[_bs_u] = int(_apdi2.loc[_idx_u])
                                                     except Exception:
                                                         pass
-                                        if _upd_tmpl is not None:
+                                        if _upd_tmpl is not None or _po_u:
                                             _merged_anp: list[tuple[str, "Image.Image"]] = []
                                             for (_fn_u, _img_u) in _anp:
                                                 # _upd_bm は 🔄 が作り直した「その他の優秀台」
@@ -30944,7 +30955,8 @@ def show_auto_article_page() -> None:
 
             # ── スランプグラフ合成（記事用）────────────────────────────────
             _art_api_key_sl = _get_pision_api_key()
-            if _art_api_key_sl and result.get("ok"):
+            _po_sl = _other_panel_table_on(store)   # パネル＋表：スランプは取得も描画もしない
+            if (_art_api_key_sl or _po_sl) and result.get("ok"):
                 _art_rd_sl  = result.get("date")
                 _art_dt_key_sl = st.session_state.get(f"art_tb_date_{store}")
                 _art_date_sl = (
@@ -31033,12 +31045,15 @@ def show_auto_article_page() -> None:
                     if _bns_pk_sl and os.path.exists(os.path.join(output_dir, _fn_pk_sl)):
                         _art_bm_sl[_fn_pk_sl] = _bns_pk_sl
 
-                _log(f"📡 スランプ: pisionデータ取得中（日付={_art_date_sl}）")
+                _log("🖼️ パネル＋表で作成（スランプグラフなし）" if _po_sl
+                     else f"📡 スランプ: pisionデータ取得中（日付={_art_date_sl}）")
                 try:
                     _art_rt_cached_sl = st.session_state.get(f"_art_tb_rt_items_{store}")
                     _art_rt_date_sl   = st.session_state.get(f"_art_tb_rt_items_date_{store}", "")
                     _art_pision_sl = None
-                    if _art_rt_cached_sl and _art_rt_date_sl == _art_date_sl:
+                    if _po_sl:
+                        _art_pision_sl = []
+                    elif _art_rt_cached_sl and _art_rt_date_sl == _art_date_sl:
                         _art_pision_sl = _art_rt_cached_sl
                         _log(f"✅ スランプ: 速報キャッシュ使用（{len(_art_pision_sl)}台）")
                     else:
@@ -31058,7 +31073,7 @@ def show_auto_article_page() -> None:
                                 _log(f"⚠️ スランプ: {_art_date_sl} の確定データなし（404/未公開）")
                         else:
                             _log(f"⚠️ スランプ: '{store}' のホールIDが見つかりません")
-                    if _art_pision_sl:
+                    if _art_pision_sl or _po_sl:
                         _art_by_uid_sl   = {str(_it.get("unitId", "")): _it for _it in _art_pision_sl}
                         _art_tmpl_sl     = find_slump_template()
                         _art_bgg_sl      = _find_slump_bg()
@@ -31076,7 +31091,7 @@ def show_auto_article_page() -> None:
                                             pass
                         _art_slump_cnt = 0
                         _art_missing_panels: set[str] = set()
-                        if _art_tmpl_sl is None:
+                        if _art_tmpl_sl is None and not _po_sl:
                             _log("⚠️ スランプ: テンプレート画像(base_3000_bk.png)が見つかりません")
                         else:
                             for _fp_sl in sorted(os.listdir(output_dir)):
@@ -31158,7 +31173,7 @@ def show_auto_article_page() -> None:
                                         ))
                                     except Exception:
                                         pass
-                                if not _g_imgs_sl:
+                                if not _g_imgs_sl and not _po_sl:
                                     continue
                                 # ⑤ブロック画像も既存の液晶はめ込み対象にする（2026-09-08）。
                                 # 専用の液晶処理は作らず、`_gap_screen_paths_for_bans()` /
@@ -31170,7 +31185,7 @@ def show_auto_article_page() -> None:
                                     _gap_img_sl = _resolve_gap_screen(_gp_sl, _gsel_sl)
                                 else:
                                     _gap_img_sl = None
-                                _combined_sl = _attach_slump_to_table(
+                                _combined_sl = _t_img_sl if _po_sl else _attach_slump_to_table(
                                     _t_img_sl, _g_imgs_sl, _art_bgg_sl, _gap_img_sl,
                                     hq_scale=_hq_sl,
                                     bg_color=_art_slump_bg(store),
@@ -31179,7 +31194,8 @@ def show_auto_article_page() -> None:
                                 _save_jpeg(_combined_sl, _fpath_sl,
                                            **({"target_kb": _ART_HQ_TARGET_KB} if _hq_sl > 1.0 else {}))
                                 _art_slump_cnt += 1
-                        _log(f"✅ スランプ: {_art_slump_cnt}枚にスランプグラフを合成")
+                        _log(f"✅ パネル＋表: {_art_slump_cnt}枚" if _po_sl
+                             else f"✅ スランプ: {_art_slump_cnt}枚にスランプグラフを合成")
                         if _art_missing_panels:
                             _log("⚠️ パネル未登録（パネルなしで生成）: "
                                  + "、".join(sorted(_art_missing_panels)))

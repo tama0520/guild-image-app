@@ -589,6 +589,8 @@ STORE_CONFIG: dict[str, dict] = {
     "モグ玄・新宿歌舞伎町": {"slump2_page": {"slump_image": False, "ban_list_columns": "bonus"}},
     "西武新宿":     {},
     "新大久保":     {},
+    # auto_page：結果ポスト用（page=auto）だけに効く設定。画像（ban_list_columns）と文章（result_text_format）は独立。
+    "モグ玄・新大久保": {"auto_page": {"ban_list_columns": "bonus", "result_text_format": "simple_mogu_shinokubo"}},
     "高田馬場":     {},
     # slump_page の意味は下の秋葉原を参照。result_text_format は店舗ごとに固有の値（互いに影響しない）。
     "上野本館":     {"slump_page": {"result_format": "panel_table", "diff_column": False,
@@ -877,8 +879,24 @@ def _slump_image_off(store: str) -> bool:
 
 
 def _bonus_cols_on(store: str) -> bool:
-    """一覧表の列を BIG・REG・AT にする画面か（slump2_page の ban_list_columns="bonus"）。"""
+    """一覧表の列を BIG・REG・AT にする画面か（slump2_page／auto_page の ban_list_columns="bonus"）。"""
     return _other_page_opt(store, "ban_list_columns") == "bonus"
+
+
+def _bonus_na_blank(store: str, blocks: list, pool: "list | None" = None) -> None:
+    """モグ玄・新大久保の台番一覧：BIG・REG・AT の値が空だった台（_bonus_na_note で控えた台番）を空欄にする。0回は 0 のまま。"""
+    if not _bonus_cols_on(store):
+        return
+    _na = (st.session_state.get(f"_bonus_na_{store}") or (None, {}))[1]
+    for _r in [_x for _b in blocks for _a in _b["atoms"] for _x in _a] + list(pool or []):
+        for _k, _bans in _na.items():
+            if _r["ban"] in _bans:
+                _r[_k] = None
+
+
+def _result_text_mogu_shinokubo(store: str) -> bool:
+    """モグ玄・新大久保の結果ポスト用（page=auto）の結果テキスト：機種名だけ・下段の集計2つなし（ほかの簡略版とは別の値）。"""
+    return _other_page_opt(store, "result_text_format") == "simple_mogu_shinokubo"
 
 
 def _bonus_na_note(store: str, uploaded) -> None:
@@ -10373,6 +10391,8 @@ def generate_report_text(
                 _jst_m = _juggler_total_stat(df, get_store_config(store_name)["juggler_series"])
             except Exception:
                 _jst_m = None
+            _hp_names = _result_text_mogu_shinokubo(store_name)   # 機種名だけ・下段の集計2つなし
+            _hp_line = lambda _nm, _av: f"・{_nm}" if _hp_names else f"・{_nm}：平均{_fmt_diff(_av)}"
             _hp = ([f"{date.month}月{date.day}日（{weekday_jp[date.weekday()]}）", ""] if date is not None else [])
             _hp += [f"【 {store_display} 】", ""]
             if _hp_items or not _hp_low_items:
@@ -10381,12 +10401,15 @@ def generate_report_text(
             if _hp_items:
                 _hp += [f"♦{it['name']}" for it, _ in _hp_items] + [""]
                 _hp += ["🎯" for _ in _hp_items] + [""]
-                _hp += [f"・{it['name']}：平均{_fmt_diff(avg)}" for it, avg in _hp_items] + [""]
+                _hp += [_hp_line(it['name'], avg) for it, avg in _hp_items] + [""]
             if _hp_low_items:
                 # ②下段に記入した機種（⑧・⑧📝で mshino_lower を渡したときだけ）：平均差枚の多い順
                 _hp += ["🟨その他の好成績機種"]
-                _hp += [f"・{it['name']}：平均{_fmt_diff(avg)}" for it, avg in _hp_low_items] + [""]
+                _hp += [_hp_line(it['name'], avg) for it, avg in _hp_low_items] + [""]
                 _hp += ["👆", ""]
+            if _hp_names:
+                # 【 M/Dの結果📈 】と【 ジャグラー全体の結果 】は出さない。最後の空行も残さない
+                return "\n".join(_hp).rstrip("\n")
             # 💬・🔍は出さない。直前の空行と合わせて空行6行で全体結果へつなぐ
             _hp += ["", "", "", "", ""]
             _hp += [f"【 {date.month}/{date.day}の結果📈 】" if date is not None else "【 結果📈 】",
@@ -18479,13 +18502,15 @@ def _ban_list_image(store: str, result: dict, sue_ban_map: "dict | None" = None,
     _kw_bl = _mogu_shino_extra_kw(store, _df_bl, ban_map, retsu_ranges,
                                   lambda _f: _ban_list_cat_image(_f, _mac_bl, _ext_bl))
     _blocks, _pool = _ban_list_blocks(result, sue_ban_map, rec_ban_map, recommended_blocks, **_kw_bl)
+    _bonus_na_blank(store, _blocks, _pool)
     _title_bl = _ban_list_title(store, result.get("date"))
     if _mogu_shino_no_purple(store):
         # モグ玄・新大久保 × 結果ポスト用：機種・並びの塊にまとめ、タイトルは「M/D　エスパス新大久保」だけ
         _blocks = _mogu_shino_group(store, _blocks)
         _title_bl = _title_bl.removesuffix("・台番一覧")
     return draw_ban_list_image(_title_bl, _blocks, _pool,
-                               grow=store in _BAN_LIST_GROW_STORES, **_BAN_LIST_STYLE.get(store, {}))
+                               grow=store in _BAN_LIST_GROW_STORES, bonus_cols=_bonus_cols_on(store),
+                               **_BAN_LIST_STYLE.get(store, {}))
 
 
 def _ban_list_title(store: str, d) -> str:
@@ -18608,6 +18633,7 @@ def _ban_list_image_manual(store: str, df, excel_name: str, ban_map: dict,
         [_b for _fn in _of("high") for _b in ban_map[_fn]],
         [], {}, {}, **_kw_m)
     _blocks = _mogu_shino_group(store, _blocks)
+    _bonus_na_blank(store, _blocks)
     _m = re.search(r"(\d{4})(\d{2})(\d{2})", excel_name or "")
     _d = None
     if _m:
@@ -18624,19 +18650,21 @@ def _ban_list_image_manual(store: str, df, excel_name: str, ban_map: dict,
             [_b for _fn in _of_all("high") if _fn in _low_fns for _b in ban_map[_fn]],
             [], {}, {})
         _low_blocks = _mogu_shino_group(store, _low_blocks)
+        _bonus_na_blank(store, _low_blocks)
+    _style = {"bonus_cols": _bonus_cols_on(store), **_BAN_LIST_STYLE.get(store, {})}
     if not _low_blocks:
-        return draw_ban_list_image(_title, _blocks, [], single_col=True, **_BAN_LIST_STYLE.get(store, {}))
+        return draw_ban_list_image(_title, _blocks, [], single_col=True, **_style)
     if not _blocks:
         # 上段（はにぃポスト結果考察）が空で下段だけ：タイトル「M/D 好成績機種」の1ブロック
         #（空の「はにぃポスト結果考察」と2mmの白地は作らない）
         return draw_ban_list_image((f"{_d.month}/{_d.day} " if _d is not None else "") + "好成績機種",
-                                   _low_blocks, [], single_col=True, **_BAN_LIST_STYLE.get(store, {}))
+                                   _low_blocks, [], single_col=True, **_style)
     # 1枚の中に「M/D はにぃポスト結果考察」→ 上段の機種 → 2mmの白地 → 「その他の好成績機種」→ 下段の機種
     #（列幅は両方をそろえる）
     _up_img = draw_ban_list_image(_title, _blocks, [], single_col=True, width_ref=_low_blocks,
-                                  **_BAN_LIST_STYLE.get(store, {}))
+                                  **_style)
     _lo_img = draw_ban_list_image(_MSHINO_LOW_TITLE, _low_blocks, [], single_col=True, width_ref=_blocks,
-                                  **_BAN_LIST_STYLE.get(store, {}))
+                                  **_style)
     _w = max(_up_img.width, _lo_img.width)
     _out = Image.new("RGB", (_w, _up_img.height + _MSHINO_GAP_PX + _lo_img.height), "white")
     _out.paste(_up_img, (0, 0))

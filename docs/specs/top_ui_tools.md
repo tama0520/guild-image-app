@@ -3071,3 +3071,10 @@ _SIDEBAR_CRUMB_HIDE_PAGES: "frozenset[str]" = frozenset({
 
 - 2店舗の「⚡ 結果ポスト用」（`page=auto`）を「📊 結果ポスト用」、画面見出しを「結果ポスト用（パネル＋表）」と表示する。サイドバーの現在地も同じ名前。遷移先・キー・位置・色は不変。
 - `STORE_CONFIG` の `auto_page` に `"panel_label": True` を書いた店舗だけに効く（`_auto_page_btn_label(store)`）。他店舗は不変。稲毛の `auto_slump` のボタンは従来どおり非表示。詳細は result_post_stores.md の同日の節。
+
+---
+
+## 【正式仕様】モグ玄・新宿歌舞伎町の機能選択ボタン「📈 結果ポスト用」（2026-12-26・`8163f17`）
+
+- `page=auto_slump2` のボタンとサイドバーの現在地を「📈 結果ポスト用」、画面見出しを「【モグ玄・新宿歌舞伎町】結果ポスト用」と表示する（`_slump2_page_label(store)`）。遷移先・キー・位置・色は不変。
+- `STORE_CONFIG` の `slump2_page` に `"slump_image": False` を書いた店舗だけに効く。他店舗は不変。詳細は result_post_stores.md の同日の節。

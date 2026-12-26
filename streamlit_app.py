@@ -8986,7 +8986,7 @@ _HONEY_POST_RESULT_STORES: "frozenset[str]" = frozenset({"新大久保", "モグ
 
 # スランプ付き結果ポスト用の結果テキストを専用の固定構成で出す店舗（モグ玄・新宿歌舞伎町だけ）。
 # 日付 → 【 店名 】 → 『  』×3 → 🎯かぶぱポスト結果考察＋「・」×5 → 🔶優秀機種 → 🔴高配分機種 → ♦並び → 🟨末尾
-# → 他単品多数。優秀機種は機種名だけで、下段の総差枚・平均差枚・勝率は出さない（2026-12-26）。機種は台番一覧と同じ（優秀機種＝zen_dai_list、高配分＝high_ratio_list の
+# → 他単品多数。優秀機種と高配分機種は機種名だけで、下段の総差枚・平均差枚・勝率は出さない（2026-12-26）。機種は台番一覧と同じ（優秀機種＝zen_dai_list、高配分＝high_ratio_list の
 # 画像あり）。勝ち台数は差枚 > 0 の台（±0は含めない）。0件の見出しは出さない。
 _MOGU_KABU_RESULT_TEXT_STORES: "frozenset[str]" = frozenset({"モグ玄・新宿歌舞伎町"})
 _MOGU_KABU_RESULT_TEXT_NAME = "エスパス 新宿 歌舞伎 町"
@@ -9047,15 +9047,14 @@ def _mogu_kabu_report_text(date, zen_dai_list: list, high_ratio_list: list, nami
     out += [f"【 {_MOGU_KABU_RESULT_TEXT_NAME} 】", "", "", "『  』", "『  』", "『  』", ""]
     out += ["🎯かぶぱポスト結果考察", "・", "・", "・", "・", "・", ""]
 
-    def _avg_rows(items, name_only: bool = False) -> list[str]:
-        # 〇機種名　平均+N枚　勝ち台数/設置台数。平均差枚の多い順（同値は機種名順）。
+    def _avg_rows(items) -> list[str]:
+        # 〇機種名だけ（平均・勝ち台数は出さない）。平均差枚の多い順（同値は機種名順）。
         # 機種名は画像タイトルと同じ表記（img_name があればそれ）
         _r = [(_a, _it.get("img_name") or _it["name"], _it) for _a, _it in items]
-        return [f"〇{_n}" if name_only else f"〇{_n}　平均{_fmt_diff(_a)}　{_it.get('count', 0)}/{_it.get('total', 0)}"
+        return [f"〇{_n}"
                 for _a, _n, _it in sorted(_r, key=lambda _p: (-_jk_val(_p[2], _p[0]), _p[1]))]
 
-    # 優秀機種は機種名だけ（掲載対象・順は平均差枚の多い順のまま。平均・勝ち台数は出さない）
-    _zen = _avg_rows(((int(_it.get("all_avg_diff", 0)), _it) for _it in zen_dai_list or []), name_only=True)
+    _zen = _avg_rows((int(_it.get("all_avg_diff", 0)), _it) for _it in zen_dai_list or [])
     _high = _avg_rows((_high_avg_of(_it), _it) for _it in high_ratio_list or [] if _it.get("has_image"))
     # 並び：1並び1行（nami_list の順のまま）。台番範囲はその並びの既存の ban_range。
     # 平均はその並びの台番（bans）の差枚を、総差枚と同じ diff_raw から int(round(平均)) で出す

@@ -850,9 +850,16 @@ _SLUMP_PANEL_STORES: "frozenset[str]" = frozenset({"BEAM新井薬師", "ラ・�
     "SAP北野"})
 
 
+# YG用（「YG用」から開いた other_slump）の全店舗に共通で効く画像の設定。上3項目の意味は秋葉原の slump_page と同じ
+# （スランプなし／差枚数の列なし／ピンクバーなし）。文章・抽出・集計は変えない。
+# machine_panel=False … 機種パネルは付けない（YG用の画像にはもともとパネルがないため。項目を消すとパネルが付く）。
+_YG_PAGE_OPT: dict = {"result_format": "panel_table", "diff_column": False, "summary_bar": False,
+                      "machine_panel": False}
+
+
 def _other_page_opt(store: str, key: str):
     """「その他」の結果ポスト（other_slump）だけに効く店舗別設定の値（未設定・対象外の入口は None）。
-    YG用経由・スロバース用は None。YG用と二重所属の店舗は参照行に書き、
+    YG用経由は全店舗共通の _YG_PAGE_OPT、スロバース用は None。YG用と二重所属の店舗は参照行に書き、
     「その他」から開いたとき（src=other）だけ効く。
     エスパス店舗のスランプ付き結果ポスト（auto_slump）は STORE_CONFIG の slump_page を読む（秋葉原・上野本館・上野新館・新小岩）。
     結果ポスト用（auto）は STORE_CONFIG の auto_page を読む（渋谷新館・赤坂見附・稲毛）。
@@ -871,7 +878,8 @@ def _other_page_opt(store: str, key: str):
             return None
         _c = _other_store_cfg(store)
         if _c.get("_group"):
-            _c = (_c.get("_other_over") or {}) if _other_slump_from_other(store) else {}
+            _c = ((_c.get("_other_over") or {}) if _other_slump_from_other(store)
+                  else _YG_PAGE_OPT if _c["_group"] == _YG_GROUP else {})
         return _c.get(key)
     except Exception:
         return None
@@ -1012,7 +1020,7 @@ _SHINKOIWA_REC_TITLES: "tuple[str, ...]" = (
 def _other_panel_table_on(store: str) -> bool:
     """「その他」の結果ポスト（other_slump）を「パネル＋表」（スランプグラフなし）で作る店舗か。
     store_settings/_other_stores.json のその店舗に "result_format": "panel_table" と書いたときだけ True。
-    未設定の店舗・YG用経由・スロバース用は False（従来どおり）。
+    未設定の店舗・スロバース用は False（従来どおり）。YG用経由は _YG_PAGE_OPT で True（パネルは付けない）。
     YG用と二重所属の店舗は参照行に書き、「その他」から開いたとき（src=other）だけ効く。"""
     return _other_page_opt(store, "result_format") == "panel_table"
 
@@ -1032,6 +1040,8 @@ def _auto_page_btn_label(store: str) -> str:
 def _slump_panel_on(store: str) -> bool:
     """スランプ付き結果ポストの画像へ機種パネルを付けるか（page × store の AND）。"""
     try:
+        if _other_page_opt(store, "machine_panel") is False:   # YG用：スランプなし・パネルも付けない
+            return False
         return _other_panel_table_on(store) or (
             store in _SLUMP_PANEL_STORES and st.session_state.get("page") in _SLUMP_PANEL_PAGES)
     except Exception:
@@ -19580,6 +19590,7 @@ def show_auto_page(with_slump: bool = False) -> None:
         _sonota_extra_thrs.append((3000, "その他の優秀台+3,000枚以上.jpg"))
     if with_slump:
         _slump_label = ("かぶぱポストの結果" if _is_kabupa_pg
+                        else "結果ポスト用" if _other_page_opt(store, "machine_panel") is False
                         else "結果ポスト用（パネル＋表）" if _other_panel_table_on(store)
                         else "結果ポスト用" if _slump_image_off(store)
                         else "スランプ付き結果ポスト用")
@@ -26676,7 +26687,8 @@ def show_auto_page(with_slump: bool = False) -> None:
                         _log("⚠️ スランプ: PISION_API_KEY が未設定のためスランプグラフをスキップ")
                     else:
                         _ig_date_exec = st.session_state.get(f"_inagawa_date_{store}", "")
-                        _log("🖼️ パネル＋表で作成（スランプグラフなし）" if _po_exec
+                        _log(("🖼️ パネル＋表で作成（スランプグラフなし）" if _slump_panel_on(store)
+                              else "🖼️ 表だけで作成（スランプグラフなし）") if _po_exec
                              else f"📡 スランプ: pisionデータ取得中（日付={_ig_date_exec}）")
                         try:
                             _ig_hall_id_exec = _other_hall_id(store)

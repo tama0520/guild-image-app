@@ -590,7 +590,11 @@ STORE_CONFIG: dict[str, dict] = {
     "上野本館":     {},
     "上野新館":     {},
     "渋谷新館":     {"poster_extra_exclude": {"北斗転生2"},
-                   "min7_machines": {"スマスロ北斗の拳", "東京喰種", "北斗転生2", "カバネリ海門決戦"}},
+                   "min7_machines": {"スマスロ北斗の拳", "東京喰種", "北斗転生2", "カバネリ海門決戦"},
+                   # auto_page：結果ポスト用（page=auto）だけに効く設定。画像の3項目は秋葉原の slump_page と同じ。
+                   # 結果テキストは渋谷新館固有の簡略版（"simple" とは別の値・互いに影響しない）。
+                   "auto_page": {"result_format": "panel_table", "diff_column": False,
+                                 "summary_bar": False, "result_text_format": "simple_shibuya"}},
     "赤坂見附":     {},
     "新小岩":       {},
     "溝の口本館":   {},
@@ -836,11 +840,14 @@ def _other_page_opt(store: str, key: str):
     """「その他」の結果ポスト（other_slump）だけに効く店舗別設定の値（未設定・対象外の入口は None）。
     YG用経由・スロバース用は None。YG用と二重所属の店舗は参照行に書き、
     「その他」から開いたとき（src=other）だけ効く。
-    エスパス店舗のスランプ付き結果ポスト（auto_slump）は STORE_CONFIG の slump_page を読む（現在は秋葉原だけ）。"""
+    エスパス店舗のスランプ付き結果ポスト（auto_slump）は STORE_CONFIG の slump_page を読む（現在は秋葉原だけ）。
+    結果ポスト用（auto）は STORE_CONFIG の auto_page を読む（現在は渋谷新館だけ）。"""
     try:
         _pg = st.session_state.get("page")
         if _pg == "auto_slump":
             return (STORE_CONFIG.get(store, {}).get("slump_page") or {}).get(key)
+        if _pg == "auto":
+            return (STORE_CONFIG.get(store, {}).get("auto_page") or {}).get(key)
         if _pg != "other_slump":
             return None
         _c = _other_store_cfg(store)
@@ -876,6 +883,12 @@ def _result_text_simple(store: str) -> bool:
     store_settings/_other_stores.json のその店舗に "result_text_format": "simple" と書いたときだけ True。
     result_format・diff_column・summary_bar とは独立。抽出・並び順・集計は変えず、書き方だけを変える。"""
     return _other_page_opt(store, "result_text_format") == "simple"
+
+
+def _result_text_shibuya(store: str) -> bool:
+    """渋谷新館固有の簡略版（"result_text_format": "simple_shibuya"）か。仕掛けの書き方は simple と同じで、
+    冒頭（📮ななこポスト考察📮〜✅）とポスター欄（📈オススメ・📈週間・【ジャグラーシリーズ】）を残す。"""
+    return _other_page_opt(store, "result_text_format") == "simple_shibuya"
 
 
 def _other_panel_table_on(store: str) -> bool:
@@ -918,7 +931,7 @@ _SLUMP_KOJIN_OFF_STORES: "frozenset[str]" = frozenset({"秋葉原"})
 def _kojin_man_slump_on(store: str) -> bool:
     """②手入力画像（台番範囲・個別ピック）を ban_map へ登録するか（ページ駆動）。"""
     try:
-        return (st.session_state.get("page") in _SLUMP_KOJIN_PAGES
+        return ((st.session_state.get("page") in _SLUMP_KOJIN_PAGES or _other_panel_table_on(store))
                 and not _is_kabupa_page()
                 # パネル＋表は表を残す形式なので、秋葉原でも登録する（対象外の理由が無い）
                 and (store not in _SLUMP_KOJIN_OFF_STORES or _other_panel_table_on(store)))
@@ -8814,10 +8827,11 @@ def _ban_to_diff(df, diff_raw, num: int):
 
 
 def format_result_memo_sections(
-    parsed_blocks: list[dict], df, diff_raw
+    parsed_blocks: list[dict], df, diff_raw, no_diff: bool = False
 ) -> tuple[str, list[int]]:
     """パース済みブロックに差枚データを付与してテキスト化する。
     machine="" の場合は台番から機種名を自動検出して 🚨ヘッダーを付ける。
+    no_diff: 渋谷新館固有の簡略版だけ True。台番は残し、自動で付く枚数だけを書かない（メモ本文はそのまま）。
     Returns: (formatted_text, missing_ban_list)"""
     name_map, _ = load_name_map()
     lines: list[str] = []
@@ -8852,7 +8866,7 @@ def format_result_memo_sections(
                     lines.append(f"【{num}番台】（データなし）")
                 else:
                     sign = "+" if val >= 0 else ""
-                    lines.append(f"【{num}番台】{sign}{val:,}枚")
+                    lines.append(f"【{num}番台】" if no_diff else f"【{num}番台】{sign}{val:,}枚")
             lines.append("")  # セクション間の空行
 
     return "\n".join(lines).rstrip(), missing
@@ -9102,10 +9116,12 @@ def generate_recommended_result_text(
     section_emoji: str | None = None,
     merge_same_title: bool = False,
     names_only: bool = False,
+    no_diff: bool = False,
 ) -> str:
     """オススメ機種ブロックから +1,000枚以上の台番をピックアップしたテキストを生成する。
     各ブロックが「{section_emoji}{title}の優秀台」セクションになる。
-    names_only: 簡略版（_result_text_simple）だけ True。見出しと「・機種名」だけにする（対象機種・順番は同じ）。"""
+    names_only: 簡略版（_result_text_simple）だけ True。見出しと「・機種名」だけにする（対象機種・順番は同じ）。
+    no_diff: 渋谷新館固有の簡略版（_result_text_shibuya）だけ True。台番は残し、枚数だけを書かない。"""
     name_map, _ = load_name_map()
     sections: list[str] = []
     # merge_same_title=True のとき、同じ見出しのブロックを1セクションへまとめる
@@ -9158,7 +9174,7 @@ def generate_recommended_result_text(
                 ban = int(good.loc[idx, "台番"])
                 val = int(diff_raw.loc[idx])
                 sign = "+" if val >= 0 else ""
-                lines.append(f"【{ban}番台】{sign}{val:,}枚")
+                lines.append(f"【{ban}番台】" if no_diff else f"【{ban}番台】{sign}{val:,}枚")
             machine_parts.append("\n".join(lines))
 
         _blk_sum = list((block_summaries or {}).get(i) or [])
@@ -9840,6 +9856,7 @@ def generate_report_text(
                 return result
 
         if poster_new:
+            _sb = _result_text_shibuya(store_name)   # 渋谷新館固有の簡略版：台番は残し、枚数・台数・平均だけを書かない
             # 新形式（渋谷新館の結果ポスト用だけ）：東京喰種 → カバネリ → 北斗 → ジャグラー。
             # 東京喰種・カバネリは北斗と同じ既存 extract_bans_1k（+1,000枚以上・差枚降順・
             # 同差枚は台番昇順）で「【台番】+差枚」だけを並べる（行頭記号なし・0台なら見出しだけ）。
@@ -9848,14 +9865,14 @@ def generate_report_text(
             for _pm in _POSTER_FIXED_MACHINES:
                 N.append(f"【{_pm}】")
                 for _ban, _dv in extract_bans_1k(_pm):
-                    N.append(f"【{_ban}番台】+{_dv:,}枚")
+                    N.append(f"【{_ban}番台】" if _sb else f"【{_ban}番台】+{_dv:,}枚")
                 N.append("")
             if poster_weekly is not None:
                 N += ["📈週間オススメ機種📈", "📌2F週間オススメ機種", "📌3F週間オススメ機種"]
                 for _wm, _wrows in poster_weekly:
                     N.append(f"・{_wm}")
                     for _ban, _dv in _wrows:
-                        N.append(f"【{_ban}番台】+{_dv:,}枚")
+                        N.append(f"【{_ban}番台】" if _sb else f"【{_ban}番台】+{_dv:,}枚")
                     N.append("")
                 if not poster_weekly:
                     N.append("")
@@ -9864,6 +9881,12 @@ def generate_report_text(
             N.append("【ジャグラーシリーズ】")
             for pin in _checked_pins(3):
                 N.append(f"📍{pin}")
+            if _sb:
+                # 機種と順番は下の従来形式と同じ（全台系→高配分→並び）。同じ機種名は1回だけ
+                N += dict.fromkeys(
+                    f"・{_m}" for _m in [x["name"] for x in zen_dai_list + high_ratio_list]
+                    + [x.get("machine", "") for x in nami_list] if _m in jug_names)
+                return "\n".join(N).rstrip("\n")
             for z in [x for x in zen_dai_list if x["name"] in jug_names]:
                 N.append(f"・{z['name']}({z['count']}/{z['total']}台)→平均{_fmt_diff(z.get('all_avg_diff', 0))}")
             for h in [x for x in high_ratio_list if x["name"] in jug_names]:
@@ -10117,10 +10140,11 @@ def generate_report_text(
             _L += ["", _js]
         return "\n".join(_L)
 
-    def _simple_report_text() -> str:
+    def _simple_report_text(poster: str = "") -> str:
         """簡略版（店舗別設定 result_text_format="simple"）。対象・並び順・掲載条件は従来の各セクションのまま、
         機種名（その他の優秀台は【台番】機種名）だけにする。店舗全体の集計は出さない。冒頭（日付・店名・コメント）は
-        呼び出し側の従来の行をそのまま使う。"""
+        呼び出し側の従来の行をそのまま使う。
+        poster：「その他の優秀台」の直前へ入れるポスター欄（渋谷新館固有の簡略版だけが渡す）。"""
         def _heads(sec: str) -> str:
             # 全台系・高配分：機種ごとのブロックの1行目から「(N/M台)→平均…」を外す
             return "\n".join(re.sub(r"\(\d+/\d+台\)(→平均.*)?$", "", _b.split("\n")[0])
@@ -10155,7 +10179,10 @@ def generate_report_text(
                           "\n".join(dict.fromkeys(f"・{_p['name']}" for _p in variety_excellent))))
         _secs.append((f"{_e2}その他の優秀台",
                       "\n".join(re.sub(r"→[^→]*枚$", "", _ln) for _ln in excellent_section().split("\n"))))
-        return "\n\n".join(f"{_h}\n{_b}" for _h, _b in _secs)
+        _out = [f"{_h}\n{_b}" for _h, _b in _secs]
+        if poster:
+            _out.insert(-1, poster)
+        return "\n\n".join(_out)
 
     header = f"{date_str}📝結果📝" if date_str else "📝結果📝"
     e1, e2 = STORE_EMOJI_CONFIG.get(store_name, ("💫", "👑"))
@@ -10288,6 +10315,8 @@ def generate_report_text(
             "✅渋谷ななこのポストからは連日ヒントを確認🧐",
             "",
         ]
+        if _result_text_shibuya(store_name):
+            return "\n".join(parts + [_simple_report_text(shibuyashinkan_poster_section())])
     parts += [
         f"{e2}優秀機種" if _espa_txt else f"{e2}全台系濃厚機種",
         zen_dai_section(),
@@ -19352,6 +19381,8 @@ def show_auto_page(with_slump: bool = False) -> None:
     # バラエティは 秋葉原スランプ付き・新宿歌舞伎町の①かぶぱ・高田馬場のみ。
     # 新宿歌舞伎町の②スランプ付き結果(auto_slump2)では使わない。
     _is_kabupa_pg = _is_kabupa_page()
+    # 画像の合成処理を通すか：スランプ付き、または結果ポスト用（auto）の「パネル＋表」（渋谷新館）
+    _img_merge = with_slump or _other_panel_table_on(store)
     _variety_ui = ((with_slump and (store == "秋葉原" or _is_kabupa_pg))
                    or store == "高田馬場")
     # モグ玄・新宿歌舞伎町のスランプ付き結果ポスト用だけ：②④⑤⑥の入力欄を整理する（バラエティは⑥の中）
@@ -21560,7 +21591,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                                 st.session_state[_aprev_rec_bans_key] = dict(_rec_ban_map)
 
                     # ── with_slump=True の場合: pisionデータ取得 → スランプグラフ合成 ──
-                    if with_slump and _prev_result.get("ok"):
+                    if _img_merge and _prev_result.get("ok"):
                         _pv_ban_map: dict[str, list[int]] = {}
                         for _zd2 in _prev_result.get("zen_dai_list", []):
                             _pv_ban_map[f"{_make_safe_fn(_zd2['name'])}.jpg"] = _zd2.get("bans", [])
@@ -22426,7 +22457,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                                                                     kojin_yushu_machines[_MSHINO_TOP_N:])
                                                                    if _mshino_ui and kojin_enabled else None))
                         if _manual_imgs or _bl_m_img is not None:
-                            if with_slump:
+                            if _img_merge:
                                 _m_ban2mac = {str(int(b)): str(m) for b, m in zip(_df_m["台番"], _df_m["機種名"])
                                               if str(b).split(".")[0].lstrip("-").isdigit()}
                                 _m_ban2diff = {str(int(b)): int(d) for b, d in zip(_df_m["台番"], _diff_m)
@@ -22769,7 +22800,12 @@ def show_auto_page(with_slump: bool = False) -> None:
                             _cat_ux = _manual_unit_on(store)
                             _cat_ux_state = _unit_ex_state(store, _excel_stem)
                             _cat_ux_src = dict(st.session_state.get(_aprev_unit_key, {}) or {})
-                            def _cat_put(_fn_c, _img_c):
+                            def _cat_put(_fn_c, _img_c, _df_c):
+                                if _other_panel_table_on(store):   # ⑥📝と同じパネルを付ける
+                                    _img_c = _composite_slump_onto_images(
+                                        [(_fn_c, _img_c)], {_fn_c: [int(b) for b in _df_c["台番"].dropna()]}, store,
+                                        ban2mac={str(int(b)): str(m) for b, m in zip(_dfu["台番"], _dfu["機種名"])},
+                                        ban2diff={str(int(b)): int(d) for b, d in zip(_dfu["台番"], _diu)})[0][1]
                                 for _ci_c, (_pn_c, _) in enumerate(_cat_prev):
                                     if _pn_c == _fn_c:
                                         _cat_prev[_ci_c] = (_pn_c, _img_c)
@@ -22799,7 +22835,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                                 elif _cat_ux:
                                     _cat_ux_src.pop(_se_fn_u, None)
                                 if _se_u is not None and not _se_u.empty:
-                                    _cat_put(_se_fn_u, _build_machine_img(_se_u, _se_tit_u, None))
+                                    _cat_put(_se_fn_u, _build_machine_img(_se_u, _se_tit_u, None), _se_u)
                                 else:
                                     _cat_drop(_se_fn_u)
                             # ジャグラーシリーズ優秀台
@@ -22835,7 +22871,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                                             _cat_ux_src[_se_fn_u] = {"kind": "sonota", "machine": None,
                                                                      "bans": _se_ball_mv_u}
                                         if _se_mv_u is not None and not _se_mv_u.empty:
-                                            _cat_put(_se_fn_u, _build_machine_img(_se_mv_u, _se_tit_u, None))
+                                            _cat_put(_se_fn_u, _build_machine_img(_se_mv_u, _se_tit_u, None), _se_mv_u)
                                 if _cat_ux and _jg_u is not None and not _jg_u.empty:
                                     _jg_u, _jg_ball_u = _unit_ex_kind_pick(_cat_ux_state, "juggler", _jg_u)
                                     _cat_ux_src["ジャグラーシリーズ優秀台.jpg"] = {
@@ -22844,7 +22880,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                                     _cat_ux_src.pop("ジャグラーシリーズ優秀台.jpg", None)
                                 if _jg_u is not None and not _jg_u.empty:
                                     _cat_put("ジャグラーシリーズ優秀台.jpg", _build_machine_img(
-                                        _jg_u, _manual_jug_title(_kon_macs, _cfg_u), None))
+                                        _jg_u, _manual_jug_title(_kon_macs, _cfg_u), None), _jg_u)
                                 else:
                                     _cat_drop("ジャグラーシリーズ優秀台.jpg")
                             else:
@@ -23562,7 +23598,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                                         _pv_set_on(store, uploaded.name, _new_prev[-1][0])
                             _updated = True
                         # with_slump=True の場合、更新された画像にスランプグラフを合成
-                        if _updated and with_slump:
+                        if _updated and _img_merge:
                             _po_upd = _other_panel_table_on(store)   # パネル＋表：グラフ0枚でパネルだけ付ける
                             _s_uid_upd = {} if _po_upd else st.session_state.get(f"_slump_by_uid_{store}")
                             if _s_uid_upd or _po_upd:
@@ -23611,6 +23647,14 @@ def show_auto_page(with_slump: bool = False) -> None:
                                                     _upd_dyn_ban_map[_fn_upd] = _sk_upd
                                     else:
                                         _upd_dyn_ban_map["その他の優秀台ピックアップ.jpg"] = _son_bans_upd
+                                if not with_slump:
+                                    # 結果ポスト用（auto）：作り直した表に実際に載せた台でパネルを選ぶ
+                                    _ov_p = locals().get("_ov_son")   # ジャグラー5台以下 → その他へ合流した表
+                                    if _ov_p is not None and not _ov_p.empty:
+                                        _upd_dyn_ban_map.pop("ジャグラーシリーズ優秀台.jpg", None)
+                                        _upd_dyn_ban_map["その他の優秀台ピックアップ.jpg"] = [int(b) for b in _ov_p["台番"].dropna()]
+                                    elif locals().get("_jug_comb_bans_upd"):
+                                        _upd_dyn_ban_map["ジャグラーシリーズ優秀台.jpg"] = list(locals()["_jug_comb_bans_upd"])
                                 for _ui, (_ufn, _uimg) in enumerate(_new_prev):
                                     if _ufn not in _upd_dyn_ban_map:
                                         continue
@@ -24392,7 +24436,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                                 _mk_img.save(os.path.join(output_dir, f"{_mk_seq_em:02d}_{_mk_fn}"), format="PNG")
                                 _m_log(f"  ✅ {_mk_seq_em:02d}_{_mk_fn}")
                     # with_slump: 記入部分の画像にスランプグラフを合成（連番付与前）
-                    if with_slump and _exec_order and not _mogu_kabu_slump_on():
+                    if _img_merge and _exec_order and not _mogu_kabu_slump_on():
                         _me_pairs: list[tuple[str, "Image.Image"]] = []
                         for _fn_c in list(_exec_order):
                             _fp_c = os.path.join(output_dir, _fn_c)
@@ -24872,7 +24916,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                             result["files"].append(_out)
 
             # スランプ付き結果ポスト用：合成用データをsession_stateに保存
-            if with_slump and result.get("ok"):
+            if _img_merge and result.get("ok"):
                 _df_ig = result.get("df")
                 # プレビューに出た台番セットを収集（各リストの "bans" フィールドを使用）
                 _ig_preview_bans: set[int] = set()
@@ -26213,7 +26257,8 @@ def show_auto_page(with_slump: bool = False) -> None:
                 # 2026-12-02：YG用（_group=yg）× other_slump と、エスパスのスランプ付き
                 # （既存エスパス店舗 × auto_slump / auto_slump2。モグ玄の別入口は除く）にも同じ処理を使う。
                 _sv_pg = st.session_state.get("page")
-                if with_slump and (_sloverse_slump_on() or (
+                if _img_merge and (_sloverse_slump_on() or (
+                        _sv_pg == "auto" and _other_panel_table_on(store)) or (
                         _sv_pg == "other_slump"
                         and _is_other_store(store)
                         and not _other_store_cfg(store).get("_group")) or (
@@ -26246,7 +26291,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                         os.replace(_src, os.path.join(output_dir, f"{_seq:02d}_{_bn}"))
                         _seq += 1
                 # スランプ付き：narabi含む全JPGを最終収集してセッション更新
-                if with_slump and os.path.isdir(output_dir):
+                if _img_merge and os.path.isdir(output_dir):
                     _ig_late = []
                     for _lf in sorted(os.listdir(output_dir)):
                         _lfp = os.path.join(output_dir, _lf)
@@ -26323,6 +26368,13 @@ def show_auto_page(with_slump: bool = False) -> None:
                                         _ig_bm_u[_fn_bmu] = _sk_bm
                         else:
                             _ig_bm_u["その他の優秀台ピックアップ.jpg"] = _sonota_bans_ig2
+                    if not with_slump:
+                        # 結果ポスト用（auto）：作り直した表に実際に載せた台でパネルを選ぶ（🔄と同じ）
+                        _ov_p = locals().get("_ov_son")
+                        if _ov_p is not None and not _ov_p.empty:
+                            _ig_bm_u["その他の優秀台ピックアップ.jpg"] = [int(b) for b in _ov_p["台番"].dropna()]
+                        elif locals().get("_jug_comb_bans_e"):
+                            _ig_bm_u["ジャグラーシリーズ優秀台.jpg"] = list(locals()["_jug_comb_bans_e"])
                     for _nami2u in result.get("nami_list", []):
                         _nt2u = _nami2u.get("title", "")
                         if _nt2u and _nami2u.get("bans"):
@@ -26449,7 +26501,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                         try:
                             _ig_hall_id_exec = _other_hall_id(store)
                             _ig_all_hall_names: list[str] = []
-                            if _ig_hall_id_exec is None:
+                            if _ig_hall_id_exec is None and not _po_exec:
                                 _ig_halls_exec = fetch_pision_halls(_ig_api_key_exec)
                                 for _igh_exec in _ig_halls_exec:
                                     _ighn_exec = _igh_exec.get("name") or _igh_exec.get("displayName") or ""
@@ -26457,7 +26509,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                                     if _data_store(store) in _ighn_exec and "エスパス" in _ighn_exec:
                                         _ig_hall_id_exec = str(_igh_exec.get("id") or _igh_exec.get("hallId") or "")
                                         break
-                            if not _ig_hall_id_exec:
+                            if not _ig_hall_id_exec and not _po_exec:
                                 _log(f"⚠️ スランプ: '{store}' に対応するホールが見つかりません。pisionホール一覧: {_ig_all_hall_names}")
                             else:
                                 if not _po_exec:
@@ -26821,6 +26873,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                         # 新小岩は auto / auto_slump の両方で機種名の行頭を「・」にする
                         plain_head=(store in _REC_PLAIN_HEAD_STORES),
                         names_only=_result_text_simple(store),
+                        no_diff=_result_text_shibuya(store),
                     )
                     if _rec_text:
                         report_text = insert_formatted_result_before_other_picks(report_text, _rec_text, store)
@@ -26833,7 +26886,8 @@ def show_auto_page(with_slump: bool = False) -> None:
                 _memo_diff_raw = result.get("diff_raw")
                 if _memo_df is not None and _memo_diff_raw is not None:
                     _parsed    = parse_result_memo(_extra_note)
-                    _formatted, _missing = format_result_memo_sections(_parsed, _memo_df, _memo_diff_raw)
+                    _formatted, _missing = format_result_memo_sections(
+                        _parsed, _memo_df, _memo_diff_raw, no_diff=_result_text_shibuya(store))
                     if not _parsed:
                         st.warning("⚠️ 素材メモを解析できませんでした。機種名行は「・」で始めてください（例：・ネオアイムジャグラー）")
                     elif not _formatted:
@@ -37127,6 +37181,9 @@ def _other_apply_panel(store: str, img: "Image.Image", bare_fn: str, bans: list,
                 _mx = 2 if len(_regs) == 3 else 4
             else:
                 _names = _regs   # 1〜2機種は従来どおり横一列（未登録は繰り上げ済み）
+        elif show_mn and not _multi and st.session_state.get("page") == "auto":
+            # 結果ポスト用（auto・渋谷新館）：1機種だけの⑤オススメ画像などにも、その機種のパネルを付ける
+            _narabi, _names = True, _other_panel_macs(bans, ban2mac)
         _out, _, _ = _insert_panel_under_bar(
             img, bare_fn, bans, ban2mac, ban2diff, show_mn, ("末尾" in bare_fn),
             is_multi=_multi, narabi_like=_narabi,

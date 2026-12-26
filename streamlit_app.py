@@ -587,11 +587,11 @@ STORE_CONFIG: dict[str, dict] = {
     "西武新宿":     {},
     "新大久保":     {},
     "高田馬場":     {},
-    # slump_page の意味は下の秋葉原を参照。上野新館の結果テキストは従来のまま（result_text_format は書かない）。
+    # slump_page の意味は下の秋葉原を参照。result_text_format は店舗ごとに固有の値（互いに影響しない）。
     "上野本館":     {"slump_page": {"result_format": "panel_table", "diff_column": False,
                                    "summary_bar": False, "result_text_format": "simple_ueno_honkan"}},
     "上野新館":     {"slump_page": {"result_format": "panel_table", "diff_column": False,
-                                   "summary_bar": False}},
+                                   "summary_bar": False, "result_text_format": "simple_ueno_shinkan"}},
     "渋谷新館":     {"poster_extra_exclude": {"北斗転生2"},
                    "min7_machines": {"スマスロ北斗の拳", "東京喰種", "北斗転生2", "カバネリ海門決戦"},
                    # auto_page：結果ポスト用（page=auto）だけに効く設定。画像の3項目は秋葉原の slump_page と同じ。
@@ -905,6 +905,12 @@ def _result_text_ueno_honkan(store: str) -> bool:
     """上野本館固有の簡略版（"result_text_format": "simple_ueno_honkan"）か。書き方は simple_shinkoiwa と同じで、
     ⑤オススメ機種の見出しだけは固定せず、従来どおり枠のタイトルをそのまま使う（使用中の全枠に適用）。"""
     return _other_page_opt(store, "result_text_format") == "simple_ueno_honkan"
+
+
+def _result_text_ueno_shinkan(store: str) -> bool:
+    """上野新館固有の簡略版（"result_text_format": "simple_ueno_shinkan"）か。仕掛け・その他の優秀台は simple と同じで、
+    ⑤オススメ機種の欄は従来の書式のまま（簡略化しない）。"""
+    return _other_page_opt(store, "result_text_format") == "simple_ueno_shinkan"
 
 
 # simple_shinkoiwa の⑤の見出し（⑤の1枠目〜5枠目の順）。結果テキストだけに使い、画像・設定画面のタイトルは変えない。
@@ -10339,7 +10345,7 @@ def generate_report_text(
         "",
     ]
     if (_result_text_simple(store_name) or _result_text_shinkoiwa(store_name)
-            or _result_text_ueno_honkan(store_name)):
+            or _result_text_ueno_honkan(store_name) or _result_text_ueno_shinkan(store_name)):
         return "\n".join(parts + [_simple_report_text()])
     if store_name == "渋谷新館":
         parts += [

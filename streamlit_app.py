@@ -598,12 +598,15 @@ STORE_CONFIG: dict[str, dict] = {
                    # 結果テキストは渋谷新館固有の簡略版（"simple" とは別の値・互いに影響しない）。
                    "auto_page": {"result_format": "panel_table", "diff_column": False,
                                  "summary_bar": False, "result_text_format": "simple_shibuya"}},
-    "赤坂見附":     {},
+    # panel_label：結果ポスト用（page=auto）のボタン・見出しを「📊 結果ポスト用」「（パネル＋表）」の表記にする（表示だけ）。
+    "赤坂見附":     {"auto_page": {"result_format": "panel_table", "diff_column": False, "summary_bar": False,
+                                 "result_text_format": "simple_akasaka", "panel_label": True}},
     "新小岩":       {"slump_page": {"result_format": "panel_table", "diff_column": False,
                                    "summary_bar": False, "result_text_format": "simple_shinkoiwa"}},
     "溝の口本館":   {},
     "溝の口新館":   {},
-    "稲毛":         {},
+    "稲毛":         {"auto_page": {"result_format": "panel_table", "diff_column": False, "summary_bar": False,
+                                 "result_text_format": "simple_inage", "panel_label": True}},
     # slump_page：スランプ付き結果ポスト（page=auto_slump）だけに効く画像・結果テキストの設定（_other_page_opt で読む）。
     # 4項目は互いに独立で、意味と値は「その他」の _other_stores.json と同じ。書かない店舗・項目は従来どおり。
     "秋葉原":       {"slump_page": {"result_format": "panel_table", "diff_column": False,
@@ -845,7 +848,7 @@ def _other_page_opt(store: str, key: str):
     YG用経由・スロバース用は None。YG用と二重所属の店舗は参照行に書き、
     「その他」から開いたとき（src=other）だけ効く。
     エスパス店舗のスランプ付き結果ポスト（auto_slump）は STORE_CONFIG の slump_page を読む（秋葉原・上野本館・上野新館・新小岩）。
-    結果ポスト用（auto）は STORE_CONFIG の auto_page を読む（現在は渋谷新館だけ）。"""
+    結果ポスト用（auto）は STORE_CONFIG の auto_page を読む（渋谷新館・赤坂見附・稲毛）。"""
     try:
         _pg = st.session_state.get("page")
         if _pg == "auto_slump":
@@ -913,6 +916,17 @@ def _result_text_ueno_shinkan(store: str) -> bool:
     return _other_page_opt(store, "result_text_format") == "simple_ueno_shinkan"
 
 
+def _result_text_akasaka(store: str) -> bool:
+    """赤坂見附固有の簡略版（"result_text_format": "simple_akasaka"）か。書き方は simple_ueno_shinkan と同じ
+    （仕掛け・その他の優秀台は simple、⑤オススメ機種の欄は従来の書式のまま）。"""
+    return _other_page_opt(store, "result_text_format") == "simple_akasaka"
+
+
+def _result_text_inage(store: str) -> bool:
+    """稲毛固有の簡略版（"result_text_format": "simple_inage"）か。書き方は simple_akasaka と同じ。"""
+    return _other_page_opt(store, "result_text_format") == "simple_inage"
+
+
 # simple_shinkoiwa の⑤の見出し（⑤の1枠目〜5枠目の順）。結果テキストだけに使い、画像・設定画面のタイトルは変えない。
 _SHINKOIWA_REC_TITLES: "tuple[str, ...]" = (
     "週間オススメ機種の優秀台", "毎日オススメ機種の優秀台", "主役機種の優秀台",
@@ -931,6 +945,12 @@ def _slump_page_btn_label(store: str) -> str:
     """機能選択画面の auto_slump ボタンの名前。slump_page を「パネル＋表」にした店舗だけ「結果ポスト用」。"""
     return ("📊 結果ポスト用" if (STORE_CONFIG.get(store, {}).get("slump_page") or {}).get("result_format") == "panel_table"
             else "📊 スランプ付き結果ポスト用")
+
+
+def _auto_page_btn_label(store: str) -> str:
+    """機能選択画面・現在地の結果ポスト用（auto）の名前。auto_page に panel_label を書いた店舗だけ「📊」。"""
+    return ("📊 結果ポスト用" if (STORE_CONFIG.get(store, {}).get("auto_page") or {}).get("panel_label")
+            else "⚡ 結果ポスト用")
 
 
 def _slump_panel_on(store: str) -> bool:
@@ -6072,7 +6092,7 @@ def show_image_type_page() -> None:
             else:
                 # 新小岩はスランプ付きを左（スマホでは先頭）に置く。キー・遷移先・色は同じ
                 # 稲毛のスランプ付きは _ITYPE_BTN_HIDE で非表示（2026-11-10・ページ/処理は残す）
-                _auto_b = ("⚡ 結果ポスト用", "auto_mode_btn", "auto", True)
+                _auto_b = (_auto_page_btn_label(store), "auto_mode_btn", "auto", True)
                 _slump_b = (_slump_page_btn_label(store), "auto_slump_btn", "auto_slump", False)
                 _itype_btn_grid(store, [_slump_b, _auto_b] if store in _SLUMP_FIRST_STORES
                                 else [_auto_b, _slump_b])
@@ -6110,7 +6130,7 @@ def show_image_type_page() -> None:
         else:
             # ローテなし：結果ポスト用のみ
             if st.button(
-                "⚡ 結果ポスト用",
+                _auto_page_btn_label(store),
                 key="auto_mode_btn",
                 type="primary",
                 use_container_width=True,
@@ -10345,7 +10365,8 @@ def generate_report_text(
         "",
     ]
     if (_result_text_simple(store_name) or _result_text_shinkoiwa(store_name)
-            or _result_text_ueno_honkan(store_name) or _result_text_ueno_shinkan(store_name)):
+            or _result_text_ueno_honkan(store_name) or _result_text_ueno_shinkan(store_name)
+            or _result_text_akasaka(store_name) or _result_text_inage(store_name)):
         return "\n".join(parts + [_simple_report_text()])
     if store_name == "渋谷新館":
         parts += [
@@ -19426,7 +19447,7 @@ def show_auto_page(with_slump: bool = False) -> None:
     # バラエティは 秋葉原スランプ付き・新宿歌舞伎町の①かぶぱ・高田馬場のみ。
     # 新宿歌舞伎町の②スランプ付き結果(auto_slump2)では使わない。
     _is_kabupa_pg = _is_kabupa_page()
-    # 画像の合成処理を通すか：スランプ付き、または結果ポスト用（auto）の「パネル＋表」（渋谷新館）
+    # 画像の合成処理を通すか：スランプ付き、または結果ポスト用（auto）の「パネル＋表」（渋谷新館・赤坂見附・稲毛）
     _img_merge = with_slump or _other_panel_table_on(store)
     _variety_ui = ((with_slump and (store == "秋葉原" or _is_kabupa_pg))
                    or store == "高田馬場")
@@ -19461,7 +19482,8 @@ def show_auto_page(with_slump: bool = False) -> None:
                         else "スランプ付き結果ポスト用")
         st.markdown(f"## 【{_sloverse_label(store)}】{_slump_label}")
     else:
-        st.markdown(f"## 【{_sloverse_label(store)}】結果ポスト用")
+        st.markdown(f"## 【{_sloverse_label(store)}】結果ポスト用"
+                    + ("（パネル＋表）" if _other_page_opt(store, "panel_label") else ""))
     st.caption("全台系・ジャグラー優秀台・その他の優秀台を一括生成します。")
     st.markdown("---")
 
@@ -37205,6 +37227,10 @@ def _panel_by_table_on(store: str) -> bool:
     return st.session_state.get("page") in ("auto", "auto_slump") and _other_panel_table_on(store)
 
 
+# ジャグラーの末尾画像にも、通常の末尾画像と同じパネルを付ける page × 店舗。
+_JUG_TAIL_PANEL_PAGE_STORES: "frozenset[tuple[str, str]]" = frozenset({("auto", "赤坂見附"), ("auto", "稲毛")})
+
+
 def _other_apply_panel(store: str, img: "Image.Image", bare_fn: str, bans: list,
                        ban2mac: dict, ban2diff: dict, show_mn: bool) -> "Image.Image":
     """「その他」店舗のスランプ付き画像へ `バー + パネル + 表` を適用する。
@@ -37215,6 +37241,9 @@ def _other_apply_panel(store: str, img: "Image.Image", bare_fn: str, bans: list,
     # ラ・カータ鶴ヶ島だけ）。それ以外はパネル追加前の画像をそのまま返す。
     if not _slump_panel_on(store):
         return img
+    if (bare_fn.startswith("ジャグラーの末尾")
+            and (st.session_state.get("page"), store) in _JUG_TAIL_PANEL_PAGE_STORES):
+        show_mn = True   # 通常の末尾と同じ扱い（1機種の画像としてファイル名からパネルを探さない）
     try:
         _narabi = _art_is_narabi_fn(bare_fn) or ("台並び" in bare_fn)
         _multi  = _art_is_multi_machine(bare_fn, bans, ban2mac)
@@ -37236,7 +37265,7 @@ def _other_apply_panel(store: str, img: "Image.Image", bare_fn: str, bans: list,
             else:
                 _names = _regs   # 1〜2機種は従来どおり横一列（未登録は繰り上げ済み）
         elif show_mn and not _multi and _panel_by_table_on(store) and store != "秋葉原":
-            # 渋谷新館・上野本館・上野新館・新小岩：1機種だけの⑤オススメ画像などにも、その機種のパネルを付ける
+            # 秋葉原以外のエスパス対象店舗（渋谷新館・赤坂見附・稲毛・上野本館・上野新館・新小岩）：1機種だけの⑤オススメ画像などにも、その機種のパネルを付ける
             _narabi, _names = True, _other_panel_macs(bans, ban2mac)
         _out, _, _ = _insert_panel_under_bar(
             img, bare_fn, bans, ban2mac, ban2diff, show_mn, ("末尾" in bare_fn),
@@ -39515,7 +39544,7 @@ def main() -> None:
             st.markdown("　→ **⚡ 結果ポスト用**")
         elif page == "auto":
             st.markdown(f"📍 **{st.session_state.selected_store}**")
-            st.markdown("　→ **⚡ 結果ポスト用**")
+            st.markdown(f"　→ **{_auto_page_btn_label(st.session_state.selected_store)}**")
         elif page == "auto_slump":
             st.markdown(f"📍 **{st.session_state.selected_store}**")
             _bc_slump = "📊 かぶぱポストの結果" if st.session_state.selected_store == "新宿歌舞伎町" else (

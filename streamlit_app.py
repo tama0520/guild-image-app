@@ -587,7 +587,7 @@ STORE_CONFIG: dict[str, dict] = {
     "西武新宿":     {},
     "新大久保":     {},
     "高田馬場":     {},
-    # slump_page の意味は下の秋葉原を参照。結果テキストは従来のまま（result_text_format は書かない）。
+    # slump_page の意味は下の秋葉原を参照。上野本館・上野新館の結果テキストは従来のまま（result_text_format は書かない）。
     "上野本館":     {"slump_page": {"result_format": "panel_table", "diff_column": False,
                                    "summary_bar": False}},
     "上野新館":     {"slump_page": {"result_format": "panel_table", "diff_column": False,
@@ -600,7 +600,7 @@ STORE_CONFIG: dict[str, dict] = {
                                  "summary_bar": False, "result_text_format": "simple_shibuya"}},
     "赤坂見附":     {},
     "新小岩":       {"slump_page": {"result_format": "panel_table", "diff_column": False,
-                                   "summary_bar": False}},
+                                   "summary_bar": False, "result_text_format": "simple_shinkoiwa"}},
     "溝の口本館":   {},
     "溝の口新館":   {},
     "稲毛":         {},
@@ -893,6 +893,18 @@ def _result_text_shibuya(store: str) -> bool:
     """渋谷新館固有の簡略版（"result_text_format": "simple_shibuya"）か。仕掛けの書き方は simple と同じで、
     冒頭（📮ななこポスト考察📮〜✅）とポスター欄（📈オススメ・📈週間・【ジャグラーシリーズ】）を残す。"""
     return _other_page_opt(store, "result_text_format") == "simple_shibuya"
+
+
+def _result_text_shinkoiwa(store: str) -> bool:
+    """新小岩固有の簡略版（"result_text_format": "simple_shinkoiwa"）か。仕掛け・その他の優秀台は simple と同じで、
+    ⑤オススメ機種の欄だけ、枠ごとの固定見出し（_SHINKOIWA_REC_TITLES）と「・機種名」＋1台1行の台番にする。"""
+    return _other_page_opt(store, "result_text_format") == "simple_shinkoiwa"
+
+
+# simple_shinkoiwa の⑤の見出し（⑤の1枠目〜5枠目の順）。結果テキストだけに使い、画像・設定画面のタイトルは変えない。
+_SHINKOIWA_REC_TITLES: "tuple[str, ...]" = (
+    "週間オススメ機種の優秀台", "毎日オススメ機種の優秀台", "主役機種の優秀台",
+    "ジャグラーシリーズの優秀台", "沖スロ系の機種の優秀台")
 
 
 def _other_panel_table_on(store: str) -> bool:
@@ -9127,11 +9139,15 @@ def generate_recommended_result_text(
     merge_same_title: bool = False,
     names_only: bool = False,
     no_diff: bool = False,
+    fixed_titles: "tuple[str, ...]" = (),
 ) -> str:
     """オススメ機種ブロックから +1,000枚以上の台番をピックアップしたテキストを生成する。
     各ブロックが「{section_emoji}{title}の優秀台」セクションになる。
     names_only: 簡略版（_result_text_simple）だけ True。見出しと「・機種名」だけにする（対象機種・順番は同じ）。
-    no_diff: 渋谷新館固有の簡略版（_result_text_shibuya）だけ True。台番は残し、枚数だけを書かない。"""
+    no_diff: 渋谷新館固有の簡略版（_result_text_shibuya）だけ True。台番は残し、枚数だけを書かない。
+    fixed_titles: 新小岩固有の簡略版（_result_text_shinkoiwa）だけ渡す。その枠番号のブロックは固定見出しで、
+      「・機種名」と台番だけを空行なしで並べる。集計値だけの欄（block_summaries）は出さず、台番が1台も
+      ない機種は載せない（台番のある機種が1つもない枠は見出しも出さない）。枠番号が範囲外なら従来の書式。"""
     name_map, _ = load_name_map()
     sections: list[str] = []
     # merge_same_title=True のとき、同じ見出しのブロックを1セクションへまとめる
@@ -9159,6 +9175,7 @@ def generate_recommended_result_text(
         # bans_by_block=None（既定）は従来どおり差枚>=1000で抽出する。
         _blk_bans = None if bans_by_block is None else {int(b) for b in (bans_by_block.get(i) or [])}
         machine_parts: list[str] = []
+        _fixed = i < len(fixed_titles)
 
         for machine in machines:
             if machine in _exclude:
@@ -9184,11 +9201,15 @@ def generate_recommended_result_text(
                 ban = int(good.loc[idx, "台番"])
                 val = int(diff_raw.loc[idx])
                 sign = "+" if val >= 0 else ""
-                lines.append(f"【{ban}番台】" if no_diff else f"【{ban}番台】{sign}{val:,}枚")
+                lines.append(f"【{ban}番台】" if (no_diff or _fixed) else f"【{ban}番台】{sign}{val:,}枚")
             machine_parts.append("\n".join(lines))
 
         _blk_sum = list((block_summaries or {}).get(i) or [])
         if not machine_parts and not _blk_sum:
+            continue
+        if _fixed:
+            if machine_parts:
+                sections.append(f"{_sec_emoji}{fixed_titles[i]}\n" + "\n".join(machine_parts))
             continue
         clean_title = title[:-len("の優秀台")] if title.endswith("の優秀台") else title
         _block_header_names = _rec_cfg.get("block_header_names", {})
@@ -10310,7 +10331,7 @@ def generate_report_text(
         f"{e1}全台系、並び、優秀台を確認！",
         "",
     ]
-    if _result_text_simple(store_name):
+    if _result_text_simple(store_name) or _result_text_shinkoiwa(store_name):
         return "\n".join(parts + [_simple_report_text()])
     if store_name == "渋谷新館":
         parts += [
@@ -26884,6 +26905,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                         plain_head=(store in _REC_PLAIN_HEAD_STORES),
                         names_only=_result_text_simple(store),
                         no_diff=_result_text_shibuya(store),
+                        fixed_titles=(_SHINKOIWA_REC_TITLES if _result_text_shinkoiwa(store) else ()),
                     )
                     if _rec_text:
                         report_text = insert_formatted_result_before_other_picks(report_text, _rec_text, store)

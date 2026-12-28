@@ -1104,6 +1104,17 @@ def _comment_paras(payload: dict, key: str) -> "list[dict]":
     return [{"type": "para", "text": esc(_ln)} for _ln in _split_para(_t)]
 
 
+def _is_stale_image(payload: dict, fn: str) -> bool:
+    """payload["stale_images"]（今回の生成で作られなかった古い自動生成画像 {名前: (更新時刻ns, サイズ)}）か。
+    ⑧のあとに同じ名前で置き直した画像は、時刻かサイズが変わるので対象にしない。キーが無い店舗は常に False。"""
+    _s = (payload.get("stale_images") or {}).get(fn)
+    try:
+        _st = os.stat(os.path.join(payload.get("output_dir", ""), fn))
+        return bool(_s) and tuple(_s) == (_st.st_mtime_ns, _st.st_size)
+    except OSError:
+        return False
+
+
 def _resolve_high_images(entries: list[dict], output_dir: str) -> list[dict]:
     """高配分エントリ列 → 実在する画像の並び（機種単位で重複除去）。
 
@@ -1462,7 +1473,8 @@ def plan_blocks(payload: dict) -> list[dict]:
     # plan 上は画像1項目なので **最後の piece の直後に1回**入る
     # （split は build_content 層の話で、ここでは論理ファイル単位で計画する）。
     # 画像が実在しない日は孤立コメントを出さない（H2の扱いは従来どおり変えない）。
-    if out_dir and os.path.isfile(os.path.join(out_dir, FN_SONOTA)):
+    if (out_dir and os.path.isfile(os.path.join(out_dir, FN_SONOTA))
+            and not _is_stale_image(payload, FN_SONOTA)):
         plan += _comment_paras(payload, _CMT_OTHER)
 
     # ── 差枚数ランキング&島図: 1つのH2へ統合（渋谷新館の記事用のみ）──
@@ -1520,6 +1532,8 @@ def plan_blocks(payload: dict) -> list[dict]:
     # （画像内リンク・X埋め込み・本文中リンク・画像クリック拡大には触れない）。
     if not payload.get("no_button"):
         plan.append({"type": "button"})
+    if payload.get("stale_images"):   # 古い画像は「ファイルが無い」のと同じ扱い
+        plan = [_p for _p in plan if _p.get("type") != "image" or not _is_stale_image(payload, _p["file"])]
     return plan
 
 

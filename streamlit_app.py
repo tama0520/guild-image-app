@@ -591,7 +591,8 @@ STORE_CONFIG: dict[str, dict] = {
     # slump2_page：結果ポスト用（page=auto_slump2）だけに効く設定（_other_page_opt で読む）。2項目は独立。
     #   slump_image=False … スランプ画像を取得も生成もしない（一覧表の画像だけにする）
     #   ban_list_columns="bonus" … 一覧表の列を 機種名｜台番｜回転数｜BIG｜REG｜AT にする（差枚数の列を外す）
-    "モグ玄・新宿歌舞伎町": {"slump2_page": {"slump_image": False, "ban_list_columns": "bonus"}},
+    #   games_min … ②③は平均、④⑤⑥・4F・バラエティは台ごとのゲーム数の下限（_art_g5_min で読む。画面のモード名は _MK_G5_*）
+    "モグ玄・新宿歌舞伎町": {"slump2_page": {"slump_image": False, "ban_list_columns": "bonus", "games_min": 5000}},
     "西武新宿":     {},
     "新大久保":     {},
     # auto_page：結果ポスト用（page=auto）だけに効く設定。画像（ban_list_columns）と文章（result_text_format）は独立。
@@ -906,6 +907,55 @@ _ART_G5_OPTS: "list[str]" = ["なし"] + list(_ART_G5_THR)
 _ART_G5_THR_FROM_OLD: "dict[str, str]" = {   # ⑥
     "+1,000枚以上": f"{_ART_G5_AVG}(+1,000枚以上)", "+2,000枚以上": f"{_ART_G5_AVG}(+2,000枚以上)",
     "+3,000枚以上": f"{_ART_G5_AVG}(+2,000枚以上)"}
+
+
+# モグ玄・新宿歌舞伎町の結果ポスト用（auto_slump2）の④⑤⑥のモード名。判定は記事用と同じ関数を使うため、
+# 抽出へ渡す前に記事用の内部名へ変える（_mk_g5_internal）。画面・保存値はこちらの名前だけ
+_MK_G5_ON = "5,000G以上の台"
+_MK_G5_MODES: "tuple[str, ...]" = ("全台", _MK_G5_ON)                                       # ④⑤
+_MK_G5_OPTS: "list[str]" = [_o.replace(_ART_G5_AVG, _MK_G5_ON) for _o in _ART_G5_OPTS]      # ⑥（なし＋3つ）
+_MK_G5_THR_FROM_OLD: "dict[str, str]" = {_k: _v.replace(_ART_G5_AVG, _MK_G5_ON) for _k, _v in _ART_G5_THR_FROM_OLD.items()}
+
+
+def _mk_g5_internal(v: str) -> str:
+    """画面のモード名 → 抽出関数へ渡す内部名（「全台」「なし」はそのまま）。"""
+    return str(v).replace(_MK_G5_ON, _ART_G5_AVG)
+
+
+def _mk_g5_mode(v, old=None) -> str:
+    """④⑤の保存値。未設定なら旧設定 old を読み替える（プラス台・優秀台・+N,000枚以上 → 5,000G以上の台、ほかは全台）。"""
+    if v in _MK_G5_MODES:
+        return v
+    return _MK_G5_ON if any(_w in str(old or "") for _w in ("プラス台", "優秀台", "枚以上")) else _MK_G5_MODES[0]
+
+
+def _mk_sue_mode(i: int, jug: bool) -> str:
+    """④末尾の欄 i（1〜3）のモード。欄ごとの保存値が無ければ、旧設定（全欄共通のモード）を読み替える。"""
+    _p = "jug_sue" if jug else "suebangai"
+    return _mk_g5_mode(st.session_state.get(f"{_p}_mode_{i}"), st.session_state.get(f"{_p}_mode"))
+
+
+def _mk_sue_tail_modes(jug: bool) -> "dict[str, str]":
+    """④の 末尾 → モード（内部名）。同じ末尾を2つの欄へ入れたときは「全台」を優先（同じ台を二重に載せない）。"""
+    _out: "dict[str, str]" = {}
+    for _i in range(1, 4):
+        _t = str(st.session_state.get(f"{'jug_sue' if jug else 'suebangai'}_tail_input_{_i}", "") or "").strip()
+        if _t and _out.get(_t) != _MK_G5_MODES[0]:
+            _out[_t] = _mk_g5_internal(_mk_sue_mode(_i, jug))
+    return _out
+
+
+def _mk_listed_tails(tails: list, src: "dict | None", bans: "dict | None") -> list:
+    """台が1台以上載った末尾だけ（結果テキストの末尾欄を画像に合わせる）。src＝画像名→{tail}、bans＝画像名→台番。"""
+    _ok = {(src or {}).get(_f, {}).get("tail") for _f, _b in (bans or {}).items() if _b}
+    return [_t for _t in tails if _t in _ok]
+
+
+def _rec_g5_mask(rows, machine: str, g5: "tuple[dict, int]"):
+    """⑤：その機種の欄のモードに合う台。g5 = ({機種名: モード}, ゲーム数の下限)。全台は差枚もゲーム数も問わない。"""
+    if g5[0].get(machine) == _MK_G5_MODES[0]:
+        return pd.Series(True, index=rows.index)
+    return rows["ゲーム数"] >= g5[1]
 
 
 def _art_g5_sue_mode(v) -> str:
@@ -9231,7 +9281,7 @@ def _mogu_kabu_f4_key(store: str) -> str:
 
 
 def _mogu_kabu_f4_rows(store: str, df, diff=None) -> "list[dict]":
-    """⑥「4Fの優秀台」に貼った台番のうち差枚プラスの台を、差枚の多い順（同値は入力順）で返す。
+    """⑥「4Fの優秀台」に貼った台番のうち5,000G以上の台（games_min。差枚は問わない）を、差枚の多い順（同値は入力順）で返す。
     {ban, name, diff}。モグ玄・新宿歌舞伎町のスランプ付き（_mogu_kabu_slump_on）以外・空欄・df なしは []。
     diff を渡したらその差枚（diff_raw）、省略時は df の「差枚」。"""
     try:
@@ -9261,8 +9311,10 @@ def _mogu_kabu_f4_rows(store: str, df, diff=None) -> "list[dict]":
             _d = 0 if pd.isna(_d) else int(_d)
         except (TypeError, ValueError):
             _d = 0
-        _rows[_b] = {"ban": _b, "name": str(_r.get("機種名", "")), "diff": _d}
-    return sorted((_rows[_b] for _b in _bans if _b in _rows and _jdv(_rows[_b]["diff"]) > 0),
+        _g = _r.get("ゲーム数")
+        _rows[_b] = {"ban": _b, "name": str(_r.get("機種名", "")), "diff": _d, "games": 0 if pd.isna(_g) else _g}
+    _gm = _art_g5_min(store)
+    return sorted((_rows[_b] for _b in _bans if _b in _rows and _rows[_b]["games"] >= _gm),
                   key=lambda _r: -_jdv(_r["diff"]))
 
 
@@ -9348,7 +9400,7 @@ def _mogu_kabu_report_text(date, zen_dai_list: list, high_ratio_list: list, nami
     _sue += [f"〇{'ジャグラーの末尾ゾロ目番台' if _it['tail'] == 'ゾロ目' else 'ジャグラーの末尾' + _circ.get(_it['tail'], _it['tail']) + '番台'}"
              f"　平均{_fmt_diff(int(_it['avg_diff']))}　{_it['win_count']}/{_it['total']}"
              for _it in jug_sue_data or []]
-    # 4Fの優秀台：・【台番番台】機種名→差枚（差枚プラスの台だけ・差枚の多い順・同値は入力順）。
+    # 4Fの優秀台：・【台番番台】機種名→差枚（5,000G以上の台だけ・差枚は問わない・差枚の多い順・同値は入力順）。
     # 差枚は総差枚と同じ diff_raw（台番一覧と同じ台）。「番台」はこの4Fの行だけに付ける
     _f4 = [f"・【{_r['ban']}番台】{_r['name']}→{_fmt_diff(_cap_disp(_r['diff']))}"
            for _r in _mogu_kabu_f4_rows(store_name, df, diff_raw)]
@@ -11407,6 +11459,14 @@ def _save_rec_machines(store: str) -> None:
     _update_store_settings(store, _mutate)
 
 
+def _save_rec_g5_modes(store: str) -> None:
+    """モグ玄・新宿歌舞伎町の結果ポスト用⑤：機種名の欄ごとのモード（6欄）を即JSON保存。ほかの設定は変えない。"""
+    def _mutate(prev):
+        prev["recommended_g5_modes_1"] = [
+            _mk_g5_mode(st.session_state.get(f"rec_g5_1_{_i}_{store}")) for _i in range(6)]
+    _update_store_settings(store, _mutate)
+
+
 def _save_rec_enabled(store: str) -> None:
     """チェックボックス変更時に即JSON保存。"""
     def _mutate(prev):
@@ -11962,6 +12022,12 @@ def _art_g5_thr_value(store: str, field, date_val) -> str:
     else:
         _v = date_val if date_val in _all else "なし"
     return _ART_G5_THR_FROM_OLD.get(_v, _v)
+
+
+def _mk_g5_thr_value(store: str, field, date_val) -> str:
+    """⑥（モグ玄・新宿歌舞伎町の結果ポスト用）の現在値。解決順は従来と同じ（記憶値 → 日付の値 → 初期値）で、旧設定は読み替える。"""
+    _v = _jug_auto_mem_resolve(store, field, date_val, opts=_MK_G5_OPTS + list(_MK_G5_THR_FROM_OLD))
+    return _MK_G5_THR_FROM_OLD.get(_v, _v)
 
 
 def _save_jug_auto_mem(store: str, field: str, widget_key: str, then=None, then_args=(),
@@ -13689,6 +13755,9 @@ def _auto_input_keys(store: str) -> list[str]:
         keys += [_yg_paste_key(store)]   # YG用 貼り付け欄（Excel＝日付単位）
     if _is_sloverse_store(store):
         keys += _slv_head_keys(store)    # スロバース用 結果テキスト冒頭の✅2行・💥2行（Excel＝日付単位）
+    if store in _MOGU_SL_STORES:
+        # モグ玄・新宿歌舞伎町：④末尾の欄ごとのモード（旧 suebangai_mode／jug_sue_mode の値は変えずに残す）
+        keys += [f"{_p}_mode_{i}" for _p in ("suebangai", "jug_sue") for i in range(1, 4)]
     return keys
 
 
@@ -17281,8 +17350,10 @@ def generate_recommended_block_image(
     narabi_bans: set[int] = set(),
     min_diff: int = 1,
     exclude_bans: set[int] = frozenset(),
+    g5: "tuple[dict, int] | None" = None,
 ) -> "Image.Image | None":
     """オススメ機種ブロックの優秀台統合画像を生成する。
+    g5 を渡したときは min_diff の代わりに _rec_g5_mask（機種の欄ごとのモード）で選ぶ。
     min_diff 以上の台を抽出。narabi_bans に含まれる台番は除外する。
     exclude_bans（新小岩スランプ付き）: 既に自動生成画像へ掲載された台番を除外する。
     ジャグラーも含め全機種を差枚のみで抽出する（プラス台＝差枚>=1）。"""
@@ -17296,7 +17367,7 @@ def generate_recommended_block_image(
         if grp.empty:
             continue
         dr_m = diff_raw.loc[grp.index]
-        good = grp[_jd(dr_m) >= min_diff].copy().reset_index(drop=True)
+        good = grp[_rec_g5_mask(grp, machine, g5) if g5 else _jd(dr_m) >= min_diff].copy().reset_index(drop=True)
         if good.empty:
             continue
         dfs.append(good)
@@ -18471,7 +18542,7 @@ def _ban_list_sue_title(fn: str) -> str:
 def _ban_list_blocks_from(df, zen_bans, high_bans, nami_groups, sue_map: dict,
                           rec_map: dict, jug_bans=None, retsu_map: "dict | None" = None,
                           extra_map: "dict | None" = None,
-                          single_bans=None) -> "tuple[list[dict], list[dict]]":
+                          single_bans=None, pool_bans=None) -> "tuple[list[dict], list[dict]]":
     """表示する台があるブロックと、単品ピックアップの候補を返す（🔍・⑧・📝で共通）。
     各ブロックは {kind, title, color, sep, atoms}。atoms は列をまたがせない行のかたまり
     （並びは1つの並びで1かたまり、それ以外は1台ずつ）。各ブロック内は台番昇順。
@@ -18480,7 +18551,7 @@ def _ban_list_blocks_from(df, zen_bans, high_bans, nami_groups, sue_map: dict,
     jug_bans: ジャグラー（高配分の後）／retsu_map・extra_map: 列・その他の追加画像の 画像名 → 台番（並びの後）／
     single_bans: 📝で記入した単品（差枚の多い順で全件・末尾と⑤の後）。
     単品の候補：当日の全台のうち差枚 +1,000枚以上で、どのブロックにも載っていない台
-    （差枚の多い順・同じなら台番の小さい順）。"""
+    （差枚の多い順・同じなら台番の小さい順）。pool_bans を渡したときは +1,000枚以上の代わりにその台番だけを候補にする。"""
     if df is None or "台番" not in df.columns:
         return [], []
     _rows: dict[int, dict] = {}
@@ -18534,7 +18605,8 @@ def _ban_list_blocks_from(df, zen_bans, high_bans, nami_groups, sue_map: dict,
                                                     key=lambda _r: (-_jdv(_r["diff"]), _r["ban"]))])
     _used = {_r["ban"] for _b in blocks for _a in _b["atoms"] for _r in _a}
     pool = sorted((_r for _b, _r in _rows.items()
-                   if _b not in _used and _jdv(_r["diff"]) >= _BAN_LIST_SINGLE_MIN),
+                   if _b not in _used and (_b in pool_bans if pool_bans is not None
+                                           else _jdv(_r["diff"]) >= _BAN_LIST_SINGLE_MIN)),
                   key=lambda _r: (-_jdv(_r["diff"]), _r["ban"]))
     return blocks, pool
 
@@ -19030,8 +19102,9 @@ def _unit_ex_pending(store: str, excel_stem: str) -> bool:
 
 def _on_unit_apply_click(store: str, excel_stem: str) -> None:
     """更新ボタンのon_click。未反映の掲載台変更があるときだけ、
-    次の再実行でプレビュー全体を再生成させるフラグを立てる（st.rerun() は呼ばない）。"""
-    if _unit_ex_pending(store, excel_stem):
+    次の再実行でプレビュー全体を再生成させるフラグを立てる（st.rerun() は呼ばない）。
+    モグ玄・新宿歌舞伎町の結果ポスト用はチェックできる画像が無く一覧表だけなので、常に今の入力・モードで作り直す。"""
+    if _unit_ex_pending(store, excel_stem) or _mogu_kabu_slump_on():
         st.session_state[f"_unit_regen_{store}"] = True
 
 
@@ -19816,9 +19889,18 @@ def _build_sue_images(uploaded, store: str, tails, mode: str, is_juggler: bool =
     return _imgs
 
 
-def _mk_mode_label(v: str) -> str:
-    """モグ玄・新宿歌舞伎町のスランプ付き：末尾モードの表示名（ピンクバー表記を出さない）。"""
-    return str(v).replace("（ピンクバー付き）", "")
+def _mk_mode_radio(key: str, cur: str, on_change, args: tuple) -> str:
+    """④⑤の入力欄の下のモード（全台／5,000G以上の台）。"""
+    st.session_state[key] = cur
+    return st.radio("モード", list(_MK_G5_MODES), key=key, horizontal=True, label_visibility="collapsed",
+                    on_change=on_change, args=args)
+
+
+def _mk_keep_widgets(keys) -> None:
+    """途中の st.rerun() で描かれない入力欄の値が session_state から消えないように入れ直す。"""
+    for _k in keys:
+        if _k in st.session_state:
+            st.session_state[_k] = st.session_state[_k]
 
 
 def _mk_thr_set(widget_key: str, opt: str, opts: list, field, label: str, store: str, xl) -> None:
@@ -19896,6 +19978,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                    or store == "高田馬場")
     # モグ玄・新宿歌舞伎町のスランプ付き結果ポスト用だけ：②④⑤⑥の入力欄を整理する（バラエティは⑥の中）
     _mk_ui = with_slump and _mogu_kabu_slump_on()
+    _mk_g5 = _art_g5_min(store) if _mk_ui else 0   # モグ玄・新宿歌舞伎町の結果ポスト用だけ：ゲーム数の下限（ほかは 0）
     if _mk_ui:
         _variety_ui = True
     # モグ玄・新大久保の結果ポスト用だけ：②を「はにぃポスト結果考察」「その他の好成績機種」の2ブロックにし、
@@ -20219,7 +20302,8 @@ def show_auto_page(with_slump: bool = False) -> None:
                     if _mogu_kabu_slump_on():
                         # 下の st.rerun() は⑥を描く前に止まり、台番テキストが session_state から消える。
                         # 取得失敗では入力済みの内容を残す（④プレビュー後の b24554a と同じ入れ直し）
-                        for _vr_keep in (f"variety_range_{store}", _mogu_kabu_f4_key(store)):
+                        for _vr_keep in (f"variety_range_{store}", _mogu_kabu_f4_key(store),
+                                         *(f"{_p}_mode_{_i}" for _p in ("suebangai", "jug_sue") for _i in range(1, 4))):
                             if _vr_keep in st.session_state:
                                 st.session_state[_vr_keep] = st.session_state[_vr_keep]
                 else:
@@ -20393,6 +20477,14 @@ def show_auto_page(with_slump: bool = False) -> None:
     # 引数・戻り値・除外辞書の渡し方は従来どおりで、通常ページの出力は変わらない。
     def _gen_sue_imgs_on_fly(tails, mode, is_juggler=False, ban_out=None, stat_out=None,
                              src_out=None):
+        if _mk_ui:
+            # モグ玄・新宿歌舞伎町：mode は使わず、末尾の欄ごとのモードで1つずつ作る（全経路共通）
+            _tm = _mk_sue_tail_modes(is_juggler)
+            return [_it for _t in dict.fromkeys(tails) for _it in _build_sue_images(
+                uploaded, store, [_t], _tm.get(_t, _MK_G5_MODES[0]), is_juggler=is_juggler,
+                ban_out=ban_out, stat_out=stat_out, src_out=src_out,
+                exclude_state=_unit_ex_state(
+                    store, os.path.splitext(uploaded.name)[0] if uploaded is not None else ""))]
         return _build_sue_images(
             uploaded, store, tails, mode, is_juggler=is_juggler,
             ban_out=ban_out, stat_out=stat_out, src_out=src_out,
@@ -20727,16 +20819,10 @@ def show_auto_page(with_slump: bool = False) -> None:
             # 閾値は⑥「その他」のチェック欄で選ぶ。ここでは記憶値の復元だけ（ラジオと同じ）
             _se_key = f"sonota_extra_auto_{_kojin_ns(store)}"
             _se_mem = _sonota_auto_mem_field(store)
-            if _se_mem:
-                st.session_state[_se_key] = _jug_auto_mem_resolve(
-                    store, _se_mem, st.session_state.get(_se_key), opts=_SONOTA_AUTO_OPTS)
+            st.session_state[_se_key] = _mk_g5_thr_value(store, _se_mem, st.session_state.get(_se_key))
             _jg_key = f"jug_extra_auto_{_kojin_ns(store)}"
             _jg_mem = _jug_auto_mem_field(store)
-            if _jg_mem:
-                st.session_state[_jg_key] = _jug_auto_mem_resolve(
-                    store, _jg_mem, st.session_state.get(_jg_key), opts=_MOGU_JUG_AUTO_OPTS)
-            elif st.session_state.get(_jg_key) not in _MOGU_JUG_AUTO_OPTS:
-                st.session_state[_jg_key] = "なし"
+            st.session_state[_jg_key] = _mk_g5_thr_value(store, _jg_mem, st.session_state.get(_jg_key))
         if not _is_kabupa_pg and not _mk_ui and not _mshino_ui:  # その他の優秀台ピックアップ（①かぶぱは非表示）
             st.markdown("**その他の優秀台ピックアップ**")
             # 秋葉原スランプ付き: タイトル未設定/空文字なら既定文言を session_state へ入れて常時表示する。
@@ -20809,7 +20895,9 @@ def show_auto_page(with_slump: bool = False) -> None:
         if _yg_paste_on(store) and str(st.session_state.get(_yg_paste_key(store), "") or "").strip():
             sonota_extra_auto = "+1,000枚以上"
         jug_extra_auto = st.session_state.get(f"jug_extra_auto_{_kojin_ns(store)}", "なし")
-        if jug_extra_auto not in (_MOGU_JUG_AUTO_OPTS if (_mk_ui or _mshino_ui) else _JUG_AUTO_OPTS):
+        if _mk_ui:   # 抽出へは内部名で渡す（画面・保存値は _MK_G5_OPTS のまま）
+            sonota_extra_auto, jug_extra_auto = _mk_g5_internal(sonota_extra_auto), _mk_g5_internal(jug_extra_auto)
+        if jug_extra_auto not in (_ART_G5_OPTS if _mk_ui else _MOGU_JUG_AUTO_OPTS if _mshino_ui else _JUG_AUTO_OPTS):
             jug_extra_auto = "なし"
         if _mk_ui or _mshino_ui:
             # その他の優秀台は閾値だけ（タイトル・台番テキストの保存値は使わない）
@@ -20916,14 +21004,20 @@ def show_auto_page(with_slump: bool = False) -> None:
                 _sue_ti1 = st.text_input("末尾①", value="", key="suebangai_tail_input_1",
                                           placeholder="例: 5",
                                           on_change=_save_auto_inputs, args=(store, _auto_xl))
+                if _mk_ui:
+                    _mk_mode_radio("suebangai_mode_1", _mk_sue_mode(1, False), _save_auto_inputs, (store, _auto_xl))
             with _stc2:
                 _sue_ti2 = st.text_input("末尾②", value="", key="suebangai_tail_input_2",
                                           placeholder="例: 7",
                                           on_change=_save_auto_inputs, args=(store, _auto_xl))
+                if _mk_ui:
+                    _mk_mode_radio("suebangai_mode_2", _mk_sue_mode(2, False), _save_auto_inputs, (store, _auto_xl))
             with _stc3:
                 _sue_ti3 = st.text_input("末尾③", value="", key="suebangai_tail_input_3",
                                           placeholder="ゾロ目",
                                           on_change=_save_auto_inputs, args=(store, _auto_xl))
+                if _mk_ui:
+                    _mk_mode_radio("suebangai_mode_3", _mk_sue_mode(3, False), _save_auto_inputs, (store, _auto_xl))
             _sue_tails_ui = [t.strip() for t in [_sue_ti1, _sue_ti2, _sue_ti3] if t.strip()]
             if _sue_tails_ui:
                 _sue_mode_opts = (["全台", "+1,000枚以上の優秀台", "プラス台"]
@@ -20932,16 +21026,13 @@ def show_auto_page(with_slump: bool = False) -> None:
                                         if _is_kabupa_pg
                                         else ["全台", "プラス台（ピンクバー付き）", "優秀台（ピンクバー付き）", "プラス台（ピンクバーなし）", "優秀台（ピンクバーなし）"]))
                 if _mk_ui:
-                    # 全台／プラス台／優秀台の3択（中身はピンクバー付きと同じ扱い。保存値の「なし」も付きへ寄せる）
-                    _sue_mode_opts = ["全台", "プラス台（ピンクバー付き）", "優秀台（ピンクバー付き）"]
-                    _sv = st.session_state.get("suebangai_mode")
-                    if isinstance(_sv, str) and _sv.endswith("（ピンクバーなし）"):
-                        st.session_state["suebangai_mode"] = _sv.replace("（ピンクバーなし）", "（ピンクバー付き）")
-                if st.session_state.get("suebangai_mode") not in _sue_mode_opts:
-                    st.session_state.pop("suebangai_mode", None)
-                _sue_mode = st.radio("モード", _sue_mode_opts, key="suebangai_mode",
-                                     format_func=(_mk_mode_label if _mk_ui else str),
-                                     horizontal=True, on_change=_save_auto_inputs, args=(store, _auto_xl))
+                    # モードは入力欄ごと（上のラジオ）。ここは「入力が変わったか」の判定に使う文字列だけ
+                    _sue_mode = "・".join(_mk_sue_tail_modes(False).values())
+                else:
+                    if st.session_state.get("suebangai_mode") not in _sue_mode_opts:
+                        st.session_state.pop("suebangai_mode", None)
+                    _sue_mode = st.radio("モード", _sue_mode_opts, key="suebangai_mode",
+                                         horizontal=True, on_change=_save_auto_inputs, args=(store, _auto_xl))
                 _sue_prev_key    = f"sue_preview_{store}"
                 _sue_prev_rt_key = f"sue_prev_tails_{store}"
                 _sue_cur_rt      = ",".join(_sue_tails_ui) + "|" + _sue_mode
@@ -20983,8 +21074,11 @@ def show_auto_page(with_slump: bool = False) -> None:
                                         _df_s["差枚"] = _df_s["差枚"].apply(_pipeline_calc_d)
                                     _sue_circle_map = {"0":"⓪","1":"①","2":"②","3":"③","4":"④",
                                                        "5":"⑤","6":"⑥","7":"⑦","8":"⑧","9":"⑨"}
-                                    _sprev_list = []
-                                    for _tail in _sue_tails_ui:
+                                    _sprev_list = (_gen_sue_imgs_on_fly(_sue_tails_ui, _sue_mode, ban_out=_sue_bans_pv,
+                                                                        src_out=_sue_src_pv) if _mk_ui else [])
+                                    if _mk_ui and not _sprev_list:
+                                        st.error("❌ 末尾で条件を満たす台がありません。")
+                                    for _tail in ([] if _mk_ui else _sue_tails_ui):
                                         if _tail == "ゾロ目":
                                             _filtered = _df_s[_df_s["台番"].apply(
                                                 lambda b: (s := str(int(b))) and len(s) >= 2 and s[-2] == s[-1]
@@ -21070,11 +21164,10 @@ def show_auto_page(with_slump: bool = False) -> None:
                                             # 欄の値が session_state から消え、空のまま自動保存される。
                                             # 値を session_state へ入れ直して残す（モグ玄・新宿歌舞伎町のスランプ付きだけ）
                                             # ⑥「バラエティの優秀台」「4Fの優秀台」の台番テキストも同じ理由で残す
-                                            for _jk in ("jug_sue_enabled", "jug_sue_tail_input_1", "jug_sue_tail_input_2",
-                                                        "jug_sue_tail_input_3", "jug_sue_mode", f"variety_range_{store}",
-                                                        _mogu_kabu_f4_key(store)):
-                                                if _jk in st.session_state:
-                                                    st.session_state[_jk] = st.session_state[_jk]
+                                            _mk_keep_widgets(("jug_sue_enabled", "jug_sue_tail_input_1", "jug_sue_tail_input_2",
+                                                              "jug_sue_tail_input_3", "jug_sue_mode_1", "jug_sue_mode_2",
+                                                              "jug_sue_mode_3", f"variety_range_{store}",
+                                                              _mogu_kabu_f4_key(store)))
                                         st.rerun()
                                 except Exception as _e:
                                     st.error(f"❌ エラー: {_e}")
@@ -21105,30 +21198,32 @@ def show_auto_page(with_slump: bool = False) -> None:
                 _jt1 = st.text_input("末尾①（ジャグラー）", value="", key="jug_sue_tail_input_1",
                                       placeholder="例: 7",
                                       on_change=_save_auto_inputs, args=(store, _auto_xl))
+                if _mk_ui:
+                    _mk_mode_radio("jug_sue_mode_1", _mk_sue_mode(1, True), _save_auto_inputs, (store, _auto_xl))
             with _jtc2:
                 _jt2 = st.text_input("末尾②（ジャグラー）", value="", key="jug_sue_tail_input_2",
                                       placeholder="例: 3",
                                       on_change=_save_auto_inputs, args=(store, _auto_xl))
+                if _mk_ui:
+                    _mk_mode_radio("jug_sue_mode_2", _mk_sue_mode(2, True), _save_auto_inputs, (store, _auto_xl))
             with _jtc3:
                 _jt3 = st.text_input("末尾③（ジャグラー）", value="", key="jug_sue_tail_input_3",
                                       placeholder="ゾロ目",
                                       on_change=_save_auto_inputs, args=(store, _auto_xl))
+                if _mk_ui:
+                    _mk_mode_radio("jug_sue_mode_3", _mk_sue_mode(3, True), _save_auto_inputs, (store, _auto_xl))
             _jug_tails_ui = [t.strip() for t in [_jt1, _jt2, _jt3] if t.strip()]
             if _jug_tails_ui:
                 _jug_sue_mode_opts = (["全台", "優秀台（ピンクバー付き）", "優秀台（ピンクバーなし）"]
                                       if _is_kabupa_pg
                                       else ["全台", "プラス台（ピンクバー付き）", "優秀台（ピンクバー付き）", "プラス台（ピンクバーなし）", "優秀台（ピンクバーなし）"])
                 if _mk_ui:
-                    # 通常の末尾と同じ3択（中身はピンクバー付きと同じ扱い）
-                    _jug_sue_mode_opts = ["全台", "プラス台（ピンクバー付き）", "優秀台（ピンクバー付き）"]
-                    _jsv = st.session_state.get("jug_sue_mode")
-                    if isinstance(_jsv, str) and _jsv.endswith("（ピンクバーなし）"):
-                        st.session_state["jug_sue_mode"] = _jsv.replace("（ピンクバーなし）", "（ピンクバー付き）")
-                if st.session_state.get("jug_sue_mode") not in _jug_sue_mode_opts:
-                    st.session_state.pop("jug_sue_mode", None)
-                _jug_sue_mode = st.radio("モード（ジャグラー）", _jug_sue_mode_opts, key="jug_sue_mode",
-                                         format_func=(_mk_mode_label if _mk_ui else str),
-                                         horizontal=True, on_change=_save_auto_inputs, args=(store, _auto_xl))
+                    _jug_sue_mode = "・".join(_mk_sue_tail_modes(True).values())   # 通常の末尾と同じ（入力欄ごと）
+                else:
+                    if st.session_state.get("jug_sue_mode") not in _jug_sue_mode_opts:
+                        st.session_state.pop("jug_sue_mode", None)
+                    _jug_sue_mode = st.radio("モード（ジャグラー）", _jug_sue_mode_opts, key="jug_sue_mode",
+                                             horizontal=True, on_change=_save_auto_inputs, args=(store, _auto_xl))
                 _jsue_prev_key    = f"jug_sue_preview_{store}"
                 _jsue_prev_rt_key = f"jug_sue_prev_tails_{store}"
                 _jsue_cur_rt      = ",".join(_jug_tails_ui) + "|" + _jug_sue_mode
@@ -21178,8 +21273,12 @@ def show_auto_page(with_slump: bool = False) -> None:
                                     _jug_thresh = {m: (p, d) for m, p, d in _jcfg["juggler_jobs"]}
                                     _circle_map = {"0":"⓪","1":"①","2":"②","3":"③","4":"④",
                                                    "5":"⑤","6":"⑥","7":"⑦","8":"⑧","9":"⑨"}
-                                    _jprev_list = []
-                                    for _jtail in _jug_tails_ui:
+                                    _jprev_list = (_gen_sue_imgs_on_fly(_jug_tails_ui, _jug_sue_mode, is_juggler=True,
+                                                                        ban_out=_jsue_bans_pv, src_out=_jsue_src_pv)
+                                                   if _mk_ui else [])
+                                    if _mk_ui and not _jprev_list:
+                                        st.error("❌ ジャグラーの末尾で条件を満たす台がありません。")
+                                    for _jtail in ([] if _mk_ui else _jug_tails_ui):
                                         if _jtail == "ゾロ目":
                                             _jfilt = _df_j[_df_j["台番"].apply(
                                                 lambda b: (s := str(int(b))) and len(s) >= 2 and s[-2] == s[-1]
@@ -21262,6 +21361,8 @@ def show_auto_page(with_slump: bool = False) -> None:
                                         st.session_state[f"jug_sue_src_{store}"] = _jsue_src_pv
                                         for _ci in range(len(_jprev_list)):
                                             st.session_state[f"jug_sue_ck_{store}_{_ci}"] = True
+                                        if _mk_ui:   # 通常の末尾と同じ：この後の⑥の欄を描く前に止まるため値を残す
+                                            _mk_keep_widgets((f"variety_range_{store}", _mogu_kabu_f4_key(store)))
                                         st.rerun()
                                 except Exception as _e:
                                     st.error(f"❌ エラー: {_e}")
@@ -21309,8 +21410,12 @@ def show_auto_page(with_slump: bool = False) -> None:
             rec_enabled = st.checkbox("オススメ機種ピックアップを使用する", key=f"rec_enabled_{store}",
                                        on_change=_save_rec_enabled, args=(store,))
         if rec_enabled and _mk_ui:
-            # ブロック1だけ：太字「オススメ機種」＋機種名6個。タイトル・抽出条件は画面に出さず保存値のまま
+            # ブロック1だけ：太字「オススメ機種」＋機種名6個（各欄の下にモード）。タイトル・旧抽出条件は画面に出さず保存値のまま。
+            # モードの保存値が無い欄は旧抽出条件（recommended_filter_1）を読み替える
             st.markdown("**オススメ機種**")
+            _rec_ss = load_store_settings(store)
+            _rec_g5_sv = list(_rec_ss.get("recommended_g5_modes_1") or []) + [None] * 6
+            _rec_g5_m: "dict[str, str]" = {}
             _mk_rec_rows = [st.columns(3) for _ in range(2)]
             for _i, _col in enumerate([c for row in _mk_rec_rows for c in row]):
                 with _col:
@@ -21319,13 +21424,22 @@ def show_auto_page(with_slump: bool = False) -> None:
                         default=_rec_saved_m[1][_i],
                         on_change=_save_rec_machines, on_change_args=(store,),
                     )
+                    _rec_g5_k = f"rec_g5_1_{_i}_{store}"
+                    _rec_g5_v = _mk_mode_radio(
+                        _rec_g5_k, _mk_g5_mode(st.session_state.get(_rec_g5_k, _rec_g5_sv[_i]),
+                                               _rec_ss.get("recommended_filter_1")),
+                        _save_rec_g5_modes, (store,))
+                    _rec_g5_n = str(st.session_state.get(f"rec_m1_{_i}_{store}", "") or "").strip()
+                    if _rec_g5_n and _rec_g5_m.get(_rec_g5_n) != _MK_G5_MODES[0]:   # 同じ機種を2欄へ入れたときは全台を優先
+                        _rec_g5_m[_rec_g5_n] = _rec_g5_v
             _sel1 = st.session_state.get(f"rec_f_1_{store}")
             if _sel1 not in _REC_F_OPTS:
                 _sel1 = _REC_F_OPTS[_rec_f_index(store, 1)]
             recommended_blocks = [{
                 "title": st.session_state.get(f"rec_title_1_{store}", ""),
                 "machines": [st.session_state.get(f"rec_m1_{_i}_{store}", "") for _i in range(6)],
-                "thresholds": [{"プラス台": 1, "+1,000枚以上": 1000, "+2,000枚以上": 2000}.get(_sel1, 1)],
+                "thresholds": [{"プラス台": 1, "+1,000枚以上": 1000, "+2,000枚以上": 2000}.get(_sel1, 1)],   # 画像名にだけ使う
+                "g5": (_rec_g5_m, _mk_g5),   # 載せる台は欄ごとのモードで決める（_rec_g5_mask）
             }]
         elif rec_enabled:
             st.caption(
@@ -21526,12 +21640,12 @@ def show_auto_page(with_slump: bool = False) -> None:
         # 単品ピックアップ・ジャグラーの優秀台の閾値（1つだけON・全部OFF＝なし）と、バラエティの優秀台
         #（モグ玄・新大久保の結果ポスト用はバラエティなし）
         st.markdown(f"### {_sec_num()} その他")
-        _mk_thr_row("単品ピックアップ", f"sonota_extra_auto_{_kojin_ns(store)}", _SONOTA_AUTO_OPTS,
+        _mk_thr_row("単品ピックアップ", f"sonota_extra_auto_{_kojin_ns(store)}", (_MK_G5_OPTS if _mk_ui else _SONOTA_AUTO_OPTS),
                     _sonota_auto_mem_field(store), "その他の優秀台 抽出閾値", store, _auto_xl)
-        _mk_thr_row("ジャグラーの優秀台", f"jug_extra_auto_{_kojin_ns(store)}", _MOGU_JUG_AUTO_OPTS,
+        _mk_thr_row("ジャグラーの優秀台", f"jug_extra_auto_{_kojin_ns(store)}", (_MK_G5_OPTS if _mk_ui else _MOGU_JUG_AUTO_OPTS),
                     _jug_auto_mem_field(store), "ジャグラー抽出条件", store, _auto_xl)
         if _mk_ui:
-            # 4Fの優秀台（モグ玄・新宿歌舞伎町のスランプ付きだけ）：台番テキスト。差枚プラスの台だけを
+            # 4Fの優秀台（モグ玄・新宿歌舞伎町のスランプ付きだけ）：台番テキスト。5,000G以上の台だけを
             # 台番一覧・スランプ一覧（バラエティと同じ追加ブロック）と結果テキストへ出す。空欄なら出さない
             st.markdown(f"**{_MOGU_KABU_F4_TITLE}**")
             _f4_key = _mogu_kabu_f4_key(store)
@@ -21575,6 +21689,23 @@ def show_auto_page(with_slump: bool = False) -> None:
                     "2024.2027.2047"
                 ),
             )
+
+    # ── ②③ ゲーム数基準（モグ玄・新宿歌舞伎町の結果ポスト用だけ・記事用と同じ _art_g5_filter_inputs）──
+    # 平均が基準未満の②機種・③範囲を、ここから下で使うリストから外す（入力欄・保存値はそのまま）。
+    # 🔍・📝・🔄・⑧・⑧📝・結果テキストは、すべてこのリストを使う。
+    _mk_g5_rule = ({"min": _mk_g5, "son": sonota_extra_auto, "jug": jug_extra_auto, "off": set()} if _mk_g5 else None)
+    _mk_g5_son = (sonota_extra_auto, _mk_g5) if _mk_g5 and sonota_extra_auto != "なし" else None   # 📝の単品の抽出用
+    if _mk_g5 and uploaded is not None:
+        kojin_zentai_machines, kojin_yushu_machines, narabi_ranges, _mk_g5_off = _art_g5_filter_inputs(
+            _art_g5_games_df(uploaded.name, uploaded.getvalue(),
+                             os.path.getmtime(NAME_MAP_PATH) if os.path.exists(NAME_MAP_PATH) else 0.0),
+            _mk_g5, kojin_zentai_machines, kojin_yushu_machines, narabi_ranges if narabi_ok else [])
+        narabi_ok = narabi_ok and bool(narabi_ranges)
+        _kz_eff = kojin_zentai_machines
+        _mk_g5_rule["off"] = _mk_g5_off["machines"]
+        if _mk_g5_off["text"]:
+            st.info(f"平均{_mk_g5:,}G未満のため②③の対象から外します（台は⑥の条件で判定します）："
+                    + "、".join(_mk_g5_off["text"]))
 
     # ── ⑦ プレビュー ────────────────────────────────────────────────
     st.markdown(f"### {_sec_num()} プレビュー")
@@ -21729,6 +21860,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                             retsu_bans=(ranges_to_bans(retsu_ranges) if retsu_ok else set()),
                             # 🎯高配分で候補台を追加できる店舗（結果ポスト用のみ・既定False）
                             high_add_on=_high_unit_add_on(),
+                            games_rule=_mk_g5_rule,
                         )
                         # スランプ付き: その他の優秀台ピックアップ①②(③)生成（プレビュー用・秋葉原/上野新館）
                         if _sonota_split and _prev_result.get("ok"):
@@ -21954,6 +22086,8 @@ def show_auto_page(with_slump: bool = False) -> None:
                                 try:
                                     _var_bans = ranges_to_bans(parse_ranges(variety_ranges_text.strip()))
                                     _var_df = _pv_df[_pv_df["台番"].apply(lambda b: int(b) in _var_bans)].copy()
+                                    if _mk_g5:   # 5,000G以上の台だけ（差枚は問わない）
+                                        _var_df = _var_df[_var_df["ゲーム数"] >= _mk_g5]
                                     if not _var_df.empty:
                                         _var_dr = _pv_diff.loc[_var_df.index]
                                         if variety_mode == "プラス台":
@@ -22079,7 +22213,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                                     for _thr in _block.get("thresholds", [1]):
                                         _rec_img = generate_recommended_block_image(
                                             _bt, _valid, _pv_df, _pv_diff, _rec_nb_pv,
-                                            min_diff=_thr, exclude_bans=_pv_pub_bans
+                                            min_diff=_thr, exclude_bans=_pv_pub_bans, g5=_block.get("g5")
                                         )
                                         if _rec_img is None:
                                             continue
@@ -22097,7 +22231,8 @@ def show_auto_page(with_slump: bool = False) -> None:
                                             if _rgrp.empty:
                                                 continue
                                             _rdr = _pv_diff.loc[_rgrp.index]
-                                            _rmask = _jd(_rdr) >= _thr
+                                            _rmask = (_rec_g5_mask(_rgrp, _rvm, _block["g5"]) if _block.get("g5")
+                                                      else _jd(_rdr) >= _thr)
                                             _rec_bans.extend([int(b) for b in _rgrp[_rmask]["台番"].dropna()])
                                         if _rec_bans:
                                             _rec_ban_map[_rec_fn] = sorted(_rec_bans)
@@ -22226,7 +22361,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                                 pass
                         # 末尾画像の台番を _pv_ban_map に追加（モードと末尾入力から算出）
                         # ※ 上で確定台番を入れられなかったファイル名だけを補完する
-                        if st.session_state.get("suebangai_enabled", False) and _pv_df is not None:
+                        if st.session_state.get("suebangai_enabled", False) and _pv_df is not None and not _mk_ui:
                             _sue_tails_bm = [t for i in range(1, 4)
                                              if (t := st.session_state.get(f"suebangai_tail_input_{i}", "").strip())]
                             _sue_mode_bm  = st.session_state.get("suebangai_mode", "全台")
@@ -22706,7 +22841,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                                         _manual_imgs.append((f"{_make_safe_fn(_se_tit_m)}.jpg", _build_machine_img(_se_df_m, _se_tit_m, None)))
                                         _manual_ban_map[f"{_make_safe_fn(_se_tit_m)}.jpg"] = [int(b) for b in _se_df_m["台番"].tolist()]
                                         _bl_kind_m[f"{_make_safe_fn(_se_tit_m)}.jpg"] = "single"
-                            elif sonota_extra_auto in _SONOTA_AUTO_THR:
+                            elif _mk_g5_son or sonota_extra_auto in _SONOTA_AUTO_THR:
                                 _exc_mac_m, _exc_ban_m = _manual_sonota_auto_bans(
                                     _df_m, store, (_kz_eff if _yg_paste_off else kojin_zentai_machines), kojin_yushu_machines,
                                     narabi_ranges if narabi_ok else [],
@@ -22721,10 +22856,10 @@ def show_auto_page(with_slump: bool = False) -> None:
                                     except Exception:
                                         pass
                                 _se_auto_m = _manual_sonota_auto_extract(
-                                    _df_m, _diff_m, _SONOTA_AUTO_THR[sonota_extra_auto],
+                                    _df_m, _diff_m, _SONOTA_AUTO_THR.get(sonota_extra_auto),
                                     set(_exc_mac_m) | _manual_sonota_rec_machines(store, with_slump, recommended_blocks),
                                     _exc_ban_m,
-                                    exc_series=_jug_sonota_exc_series(store, with_slump))
+                                    exc_series=_jug_sonota_exc_series(store, with_slump), g5=_mk_g5_son)
                                 _se_pre_m = _se_auto_m.copy()
                                 _se_tit_m = sonota_extra_title.strip() or "その他の優秀台ピックアップ"
                                 if _manual_all_ky and not _se_auto_m.empty:
@@ -22769,7 +22904,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                                     # 🎯で除外した台は他カテゴリへ流さない（掲載台を減らす操作のみ）
                                     _jg_exc_m |= _manual_unit_hold
                                 _jg_df_m = _manual_juggler_auto_extract(
-                                    _df_m, _diff_m, jug_extra_auto, _jg_cfg_m, _jg_exc_m)
+                                    _df_m, _diff_m, jug_extra_auto, _jg_cfg_m, _jg_exc_m, games_min=_mk_g5)
                                 if _manual_jug_route_on(store, with_slump):
                                     # 5台以下 → その他へ／統合画像OFF → +1,000枚以上をその他へ（通常経路と同じ）
                                     _jg_df_m, _jg_mv_m = _manual_jug_route(
@@ -22885,7 +23020,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                                 for _mthr in _blk.get("thresholds", [1]):
                                     _mrimg = generate_recommended_block_image(
                                         _mbt, _mbm, _df_m, _diff_m, _rec_nb_m,
-                                        min_diff=_mthr,
+                                        min_diff=_mthr, g5=_blk.get("g5"),
                                     )
                                     if _mrimg is None:
                                         continue
@@ -22900,7 +23035,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                                         if _rg.empty:
                                             continue
                                         _rd = _diff_m.loc[_rg.index]
-                                        _rmk = _rd >= _mthr
+                                        _rmk = _rec_g5_mask(_rg, _rvm, _blk["g5"]) if _blk.get("g5") else _rd >= _mthr
                                         _rec_bans_m +=[int(b) for b in _rg[_rmk]["台番"].dropna()]
                                     if _rec_bans_m:
                                         _manual_ban_map[_ms_fn] = sorted(set(_rec_bans_m))
@@ -22911,6 +23046,8 @@ def show_auto_page(with_slump: bool = False) -> None:
                             try:
                                 _mvb = ranges_to_bans(parse_ranges(variety_ranges_text.strip()))
                                 _mvdf = _df_m[_df_m["台番"].apply(lambda b: int(b) in _mvb)].copy()
+                                if _mk_g5:   # 5,000G以上の台だけ（差枚は問わない）
+                                    _mvdf = _mvdf[_mvdf["ゲーム数"] >= _mk_g5]
                                 if not _mvdf.empty:
                                     _mvdr = _diff_m.loc[_mvdf.index]
                                     if variety_mode == "プラス台":
@@ -24614,7 +24751,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                             _se_bans_e = set(expand_machine_numbers(sonota_extra_text))
                             if _se_bans_e:
                                 _se_df_e = _df_exec_m[_df_exec_m["台番"].apply(lambda b: int(b) in _se_bans_e)].copy().reset_index(drop=True)
-                        elif sonota_extra_auto in _SONOTA_AUTO_THR:
+                        elif _mk_g5_son or sonota_extra_auto in _SONOTA_AUTO_THR:
                             _exc_mac_e, _exc_ban_e = _manual_sonota_auto_bans(
                                 _df_exec_m, store, (_kz_eff if _yg_paste_off else kojin_zentai_machines), kojin_yushu_machines,
                                 narabi_ranges if narabi_ok else [],
@@ -24623,11 +24760,11 @@ def show_auto_page(with_slump: bool = False) -> None:
                                 retsu_ranges=(retsu_ranges if retsu_ok else []),
                             )
                             _se_df_e = _manual_sonota_auto_extract(
-                                _df_exec_m, _diff_exec_m, _SONOTA_AUTO_THR[sonota_extra_auto],
+                                _df_exec_m, _diff_exec_m, _SONOTA_AUTO_THR.get(sonota_extra_auto),
                                 set(_exc_mac_e) | _manual_sonota_rec_machines(store, with_slump, recommended_blocks),
                                 _exc_ban_e,
-                                exc_series=_jug_sonota_exc_series(store, with_slump))
-                            _se_src_log_e = f"（自動抽出 {sonota_extra_auto}）"
+                                exc_series=_jug_sonota_exc_series(store, with_slump), g5=_mk_g5_son)
+                            _se_src_log_e = f"（自動抽出 {sonota_extra_auto.replace(_ART_G5_AVG, _MK_G5_ON)}）"
                         # チェック外しした②個別優秀台の +1,000枚以上台を合流（🔄プレビューと同じ内容にする）
                         _se_merged_e = False
                         if _m_son_extra_bans:
@@ -24657,7 +24794,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                                 _jg_exc_pe |= _manual_unit_hold_e
                             _jg_keep_e, _jg_mv_e = _manual_jug_route(
                                 _manual_juggler_auto_extract(
-                                    _df_exec_m, _diff_exec_m, jug_extra_auto, _jg_cfg_pe, _jg_exc_pe),
+                                    _df_exec_m, _diff_exec_m, jug_extra_auto, _jg_cfg_pe, _jg_exc_pe, games_min=_mk_g5),
                                 not _pv_is_on(store, uploaded.name, "ジャグラーシリーズ優秀台.jpg"))
                             if _jg_mv_e is not None and not _jg_mv_e.empty:
                                 _se_df_e = _manual_sonota_merge(
@@ -24717,7 +24854,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                                 # 🎯で除外した台は他カテゴリへ流さない（📝プレビューと同じ）
                                 _jg_exc_e |= _manual_unit_hold_e
                             _jg_df_e = _manual_juggler_auto_extract(
-                                _df_exec_m, _diff_exec_m, jug_extra_auto, _jg_cfg_e, _jg_exc_e)
+                                _df_exec_m, _diff_exec_m, jug_extra_auto, _jg_cfg_e, _jg_exc_e, games_min=_mk_g5)
                             if _jg_keep_e is not None and (_jg_keep_e.empty or not _pv_is_on(
                                     store, uploaded.name, "ジャグラーシリーズ優秀台.jpg")):
                                 # 5台以下でその他へ回した／統合画像OFF → 統合画像は保存しない
@@ -24861,7 +24998,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                             if not _mbm_e:
                                 continue
                             for _mthr_e in _blk_e.get("thresholds", [1]):
-                                _mrimg_e = generate_recommended_block_image(_mbt_e, _mbm_e, _df_exec_m, _diff_exec_m, _rec_nb_e, min_diff=_mthr_e)
+                                _mrimg_e = generate_recommended_block_image(_mbt_e, _mbm_e, _df_exec_m, _diff_exec_m, _rec_nb_e, min_diff=_mthr_e, g5=_blk_e.get("g5"))
                                 if _mrimg_e is None:
                                     continue
                                 _ms_sfxv_e = _ms_sfx_e.get(_mthr_e, str(_mthr_e))
@@ -24878,7 +25015,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                                     if _rg_e.empty:
                                         continue
                                     _rd_e = _diff_exec_m.loc[_rg_e.index]
-                                    _rmk_e = _rd_e >= _mthr_e
+                                    _rmk_e = _rec_g5_mask(_rg_e, _rvm_e, _blk_e["g5"]) if _blk_e.get("g5") else _rd_e >= _mthr_e
                                     _rec_bans_e +=[int(b) for b in _rg_e[_rmk_e]["台番"].dropna()]
                                 if _rec_bans_e:
                                     _m_exec_ban_map_e[_mrfn_e] = sorted(set(_rec_bans_e))
@@ -24893,6 +25030,8 @@ def show_auto_page(with_slump: bool = False) -> None:
                         try:
                             _mvb_e = ranges_to_bans(parse_ranges(variety_ranges_text.strip()))
                             _mvdf_e = _df_exec_m[_df_exec_m["台番"].apply(lambda b: int(b) in _mvb_e)].copy()
+                            if _mk_g5:   # 5,000G以上の台だけ（差枚は問わない）
+                                _mvdf_e = _mvdf_e[_mvdf_e["ゲーム数"] >= _mk_g5]
                             if not _mvdf_e.empty:
                                 _mvdr_e = _diff_exec_m.loc[_mvdf_e.index]
                                 if variety_mode == "プラス台":
@@ -25107,7 +25246,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                                 for _idx_rt, _row_rt in _df_exec_m.iterrows():
                                     if int(_row_rt["台番"]) in _se_bns_rt:
                                         _m_excel.append({"name": str(_row_rt["機種名"]), "diff": int(_diff_exec_m.loc[_idx_rt]), "ban": int(_row_rt["台番"])})
-                        elif sonota_extra_auto in _SONOTA_AUTO_THR:
+                        elif _mk_g5_son or sonota_extra_auto in _SONOTA_AUTO_THR:
                             _exc_mac_rt, _exc_ban_rt = _manual_sonota_auto_bans(
                                 _df_exec_m, store, (_kz_eff if _yg_paste_off else kojin_zentai_machines), kojin_yushu_machines,
                                 narabi_ranges if narabi_ok else [],
@@ -25116,10 +25255,10 @@ def show_auto_page(with_slump: bool = False) -> None:
                                 retsu_ranges=(retsu_ranges if retsu_ok else []),
                             )
                             _se_auto_rt = _manual_sonota_auto_extract(
-                                _df_exec_m, _diff_exec_m, _SONOTA_AUTO_THR[sonota_extra_auto],
+                                _df_exec_m, _diff_exec_m, _SONOTA_AUTO_THR.get(sonota_extra_auto),
                                 set(_exc_mac_rt) | _manual_sonota_rec_machines(store, with_slump, recommended_blocks),
                                 _exc_ban_rt,
-                                exc_series=_jug_sonota_exc_series(store, with_slump))
+                                exc_series=_jug_sonota_exc_series(store, with_slump), g5=_mk_g5_son)
                             for _, _row_rt in _se_auto_rt.iterrows():
                                 _m_excel.append({"name": str(_row_rt["機種名"]), "diff": int(_row_rt["差枚"]), "ban": int(_row_rt["台番"])})
                         # ジャグラーシリーズ優秀台の掲載台も同じ excellent_list へ入れる。
@@ -25163,6 +25302,14 @@ def show_auto_page(with_slump: bool = False) -> None:
                                 if _sf_rt.empty: continue
                                 _sfd_rt = _diff_exec_m.loc[_sf_rt.index]
                                 _m_jug_data.append({"tail": _t_rt, "total": len(_sf_rt), "win_count": int((_jd(_sfd_rt) > 0).sum()), "avg_diff": int(round(_sfd_rt.mean())), "plus1000": _sue_plus1000_list(_sf_rt, _diff_exec_m, allowed_bans=_jug_allow_m)})
+                        if _mk_ui:
+                            # 1台も載らない末尾（5,000G以上の台が0台）は結果テキストにも出さない（画像と一致させる）
+                            _lt_sue = _mk_listed_tails([_x["tail"] for _x in _m_sue_data], locals().get("_sue_src_out_e"),
+                                                       locals().get("_sue_bans_out_e"))
+                            _m_sue_data = [_x for _x in _m_sue_data if _x["tail"] in _lt_sue]
+                            _lt_jug = _mk_listed_tails([_x["tail"] for _x in _m_jug_data], locals().get("_jsue_src_out_e"),
+                                                       locals().get("_jsue_bans_out_e"))
+                            _m_jug_data = [_x for _x in _m_jug_data if _x["tail"] in _lt_jug]
                         if _is_kabupa_pg:
                             # かぶぱポストの結果：②個別画像で記入した機種名（全台＋優秀台）を
                             # 順序保持・重複除去して ✅ ブロックにする。
@@ -25404,6 +25551,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                 retsu_bans=(ranges_to_bans(retsu_ranges) if retsu_ok else set()),
                 # 🎯高配分で候補台を追加できる店舗（結果ポスト用のみ・既定False）
                 high_add_on=_high_unit_add_on(),
+                games_rule=_mk_g5_rule,
             )
 
             # スランプ付き: その他の優秀台ピックアップ①②(③)生成（秋葉原/上野新館）
@@ -25536,6 +25684,11 @@ def show_auto_page(with_slump: bool = False) -> None:
             def _compute_sue_stats(tails, mode, is_juggler, df_run, allowed_bans=None) -> list[dict]:
                 """実体はモジュールレベルの _compute_sue_stats_for()（記事用からも呼ぶため切り出し済み）。
                 mode は互換のため受け取るが集計には使わない（集計は元データ基準・従来どおり）。"""
+                if _mk_ui:   # 1台も載らない末尾（5,000G以上の台が0台）は結果テキストにも出さない
+                    _p = "jug_sue" if is_juggler else "sue"
+                    tails = _mk_listed_tails(tails, *_sue_src_run.get(
+                        "jug" if is_juggler else "sue",
+                        (st.session_state.get(f"{_p}_src_{store}"), st.session_state.get(f"{_p}_ban_{store}"))))
                 return _compute_sue_stats_for(store, tails, is_juggler, df_run,
                                               allowed_bans=allowed_bans)
 
@@ -25565,6 +25718,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                 for _v_r in _ban_r.values():
                     _sel_r |= {int(_b_r) for _b_r in _v_r}
                 _sue_sel_bans["jug" if is_juggler else "sue"] = _sel_r
+                _sue_src_run["jug" if is_juggler else "sue"] = (_src_r, _ban_r)
                 return _saved
 
             # ④末尾のファイル名 → 掲載台番（🎯除外後）。ban_map・スランプ合成用
@@ -25572,6 +25726,8 @@ def show_auto_page(with_slump: bool = False) -> None:
             # 結果テキストの「+1,000枚以上」一覧に載せてよい台番（🎯除外後）。
             # None＝掲載台選択の記録なし＝従来どおり全件（既存店舗・既存画像は無変更）。
             _sue_sel_bans: dict[str, "set[int] | None"] = {"sue": None, "jug": None}
+            # 今回の⑧で作った末尾画像の (画像名→{tail}, 画像名→台番)。④プレビューを使ったときは空＝session_state を見る
+            _sue_src_run: dict[str, tuple] = {}
 
             def _sue_allowed_from_prev(ss_key: str) -> "set[int] | None":
                 """④プレビューで確定した掲載台番（全画像の和集合）を返す。
@@ -26330,7 +26486,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                         for _thr in block.get("thresholds", [1]):
                             img = generate_recommended_block_image(
                                 b_title, valid, df_pipe, diff_pipe, _rec_nb_exec,
-                                min_diff=_thr, exclude_bans=_exec_pub_bans
+                                min_diff=_thr, exclude_bans=_exec_pub_bans, g5=block.get("g5")
                             )
                             if img is None:
                                 _log(f"  オススメ「{b_title}」({_threshold_suffix.get(_thr, str(_thr))}): 該当台なし")
@@ -26352,7 +26508,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                                 if _rgrp.empty:
                                     continue
                                 _rdr = diff_pipe.loc[_rgrp.index]
-                                _rmask = _jd(_rdr) >= _thr
+                                _rmask = _rec_g5_mask(_rgrp, _rvm, block["g5"]) if block.get("g5") else _jd(_rdr) >= _thr
                                 _exec_bans.extend([int(b) for b in _rgrp[_rmask]["台番"].dropna()])
                             if _exec_bans:
                                 _exec_rec_ban_map[_rec_fn_exec] = sorted(_exec_bans)
@@ -26561,6 +26717,8 @@ def show_auto_page(with_slump: bool = False) -> None:
                     try:
                         _var_bans_ex = ranges_to_bans(parse_ranges(variety_ranges_text.strip()))
                         _var_df_ex = df_v[df_v["台番"].apply(lambda b: int(b) in _var_bans_ex)].copy()
+                        if _mk_g5:   # 5,000G以上の台だけ（差枚は問わない）
+                            _var_df_ex = _var_df_ex[_var_df_ex["ゲーム数"] >= _mk_g5]
                         if not _var_df_ex.empty:
                             _var_dr_ex = diff_v.loc[_var_df_ex.index]
                             if variety_mode == "プラス台":
@@ -26916,7 +27074,8 @@ def show_auto_page(with_slump: bool = False) -> None:
                     # 末尾画像のbansを追加
                     # 末尾桁+現在モードで直接フィルターし、保存済みファイル名・モード由来ファイル名の両方にセット
                     # ※ 上で確定台番を入れられなかったファイル名だけを補完する
-                    if st.session_state.get("suebangai_enabled", False) and _sue_tails_r and result.get("df") is not None:
+                    if (st.session_state.get("suebangai_enabled", False) and _sue_tails_r and result.get("df") is not None
+                            and not _mk_ui):
                         _run_df_ig = result.get("df")
                         _run_dr_ig = result.get("diff_raw")
                         _sue_cir_ig = {"0":"⓪","1":"①","2":"②","3":"③","4":"④","5":"⑤","6":"⑥","7":"⑦","8":"⑧","9":"⑨"}
@@ -26982,6 +27141,8 @@ def show_auto_page(with_slump: bool = False) -> None:
                                 if _vdf_bm is not None:
                                     _vdr_bm = result.get("diff_raw")
                                     _vfilt = _vdf_bm[_vdf_bm["台番"].apply(lambda b: int(b) in _vbns_bm)]
+                                    if _mk_g5:
+                                        _vfilt = _vfilt[_vfilt["ゲーム数"] >= _mk_g5]
                                     if not _vfilt.empty and _vdr_bm is not None:
                                         if variety_mode == "プラス台":
                                             _vfilt = _vfilt[_jd(_vdr_bm.loc[_vfilt.index]) > 0]
@@ -38279,9 +38440,9 @@ def _mogu_kabu_rec_valid_manual(machines: list, df, ban_map: dict, kinds: dict) 
 
 def _mogu_kabu_lists(store: str, d, df, zen, high, nami, sue_map: dict, rec_map: dict, jug, col_map: dict,
                      extra_map: dict, single_bans, pool_on: bool, by_uid,
-                     recommended_blocks=None) -> "tuple":
+                     recommended_blocks=None, pool_bans=None) -> "tuple":
     """台番一覧（3列・行数可変）とスランプ一覧（単品は台番一覧に載った台・1〜3枚のリスト）を返す。表示する台がなければ None と []。"""
-    # ⑥「4Fの優秀台」：差枚プラスの台だけを追加ブロック（見出し色はバラエティと同じ）にする。🔍・⑧・📝・⑧📝共通。
+    # ⑥「4Fの優秀台」：5,000G以上の台だけを追加ブロック（見出し色はバラエティと同じ）にする。🔍・⑧・📝・⑧📝共通。
     # 画像（台番一覧・スランプ一覧）のブロック内は他の追加ブロックと同じく台番の若い順
     #（_ban_list_blocks_from の既定の並び）。差枚の多い順は結果テキストだけ（_mogu_kabu_report_text）
     _f4 = _mogu_kabu_f4_rows(store, df)
@@ -38289,8 +38450,13 @@ def _mogu_kabu_lists(store: str, d, df, zen, high, nami, sue_map: dict, rec_map:
     if _f4:
         extra_map = {_k: _v for _k, _v in (extra_map or {}).items() if _k != _f4_fn}
         extra_map[_f4_fn] = [_r["ban"] for _r in _f4]
+    if single_bans and _art_g5_min(store):
+        # 📝・⑧📝の単品にも、4F・バラエティに載せた台を重ねない（🔍・⑧は単品の候補から元々外れている）
+        _in_extra = {int(_b) for _v in (extra_map or {}).values() for _b in _v or []}
+        single_bans = [_b for _b in single_bans if int(_b) not in _in_extra]
     blocks, pool = _ban_list_blocks_from(df, zen, high, nami, sue_map, rec_map, jug_bans=jug,
-                                         retsu_map=col_map, extra_map=extra_map, single_bans=single_bans)
+                                         retsu_map=col_map, extra_map=extra_map, single_bans=single_bans,
+                                         pool_bans=pool_bans)
     # BIG・REG・AT の値が空だった台は空欄にする（_bonus_na_note で控えた台番。0回は 0 のまま）
     if _bonus_cols_on(store):
         _na = (st.session_state.get(f"_bonus_na_{store}") or (None, {}))[1]
@@ -38330,7 +38496,12 @@ def _mogu_kabu_lists(store: str, d, df, zen, high, nami, sue_map: dict, rec_map:
     # 単品の自動補充は⑤に載った機種を機種単位で外す（同じ台は元々入らない。閾値違いの同機種も重ねない）
     _rec_names = {_r["name"] for _b in blocks if _b["kind"] == "rec" for _a in _b["atoms"] for _r in _a}
     pool = [_r for _r in pool if _r["name"] not in _rec_names] if pool_on else []
-    if not blocks and not pool:
+    if pool:
+        # 🔍・⑧の単品も📝と同じくブロックとして渡す。grow の行数計算に入るので、残りセルの数に関係なく全台が載る
+        _k = _BAN_LIST_KINDS["single"]
+        blocks.append({"kind": "single", "title": _k["title"], "color": _k["color"], "sep": _k["sep"],
+                       "atoms": [[_r] for _r in pool]})
+    if not blocks:
         return None, []
     # 並びは機種名ごとの塊にまとめる（並び・台は変えず順番だけ）。1機種だけの並びは機種名で、
     # 複数機種の並び（バラエティ等）はそれ単独で扱う。機種の位置＝最初に出た並びの位置、
@@ -38377,12 +38548,12 @@ def _mogu_kabu_lists(store: str, d, df, zen, high, nami, sue_map: dict, rec_map:
         _b["color"] = _MOGU_KABU_KIND_COLORS.get(_b["kind"], _b["color"])
     # タイトルは「M/D　エスパス{店名}」だけ（「・台番一覧」は付けない）
     _title = (f"{d.month}/{d.day}　" if d is not None else "") + f"エスパス{_data_store(store)}"
-    _bl = draw_ban_list_image(_title, blocks, pool, grow=True,
+    _bl = draw_ban_list_image(_title, blocks, grow=True,
                               bonus_cols=_bonus_cols_on(store),
                               **_BAN_LIST_STYLE.get(store, {}))
     if _slump_image_off(store):
         return _bl, []
-    # スランプ一覧の単品ピックアップは台番一覧に実際に載った台（🔍・⑧は残りセルの自動補充、📝は記入した単品）
+    # スランプ一覧の単品ピックアップは台番一覧に実際に載った台（🔍・⑧は⑥の対象の全台、📝は記入した単品）
     _single = list((_bl.info.get("ban_list_single_rows") if _bl is not None else None) or [])
     _sheet = [_b for _b in blocks if _b["kind"] != "single"]
     if _single:
@@ -38395,7 +38566,8 @@ def _mogu_kabu_lists(store: str, d, df, zen, high, nami, sue_map: dict, rec_map:
 def _mogu_kabu_lists_result(store: str, result: dict, sue_map: dict, rec_ban_map: dict,
                             recommended_blocks, ban_map: dict, retsu_ranges, sonota_title: str,
                             by_uid) -> "tuple":
-    """🔍・⑧：run_auto_pipeline の結果と ban_map から作る。単品は残りセルだけ自動補充する。"""
+    """🔍・⑧：run_auto_pipeline の結果と ban_map から作る。単品は候補の全台を載せる（表は必要な行数まで伸びる）。
+    単品の候補はパイプラインが「その他の優秀台」に選んだ台（⑥のモード・②③④⑤との重複除外を適用済み）。"""
     if not _mogu_kabu_slump_on() or not result or not result.get("ok"):
         return None, []
     df = result.get("df")
@@ -38414,7 +38586,8 @@ def _mogu_kabu_lists_result(store: str, result: dict, sue_map: dict, rec_ban_map
         [_b for _it in result.get("zen_dai_list", []) for _b in _it.get("bans", [])],
         [_b for _it in result.get("high_ratio_list", []) if _it.get("has_image") for _b in _it.get("bans", [])],
         [_it.get("bans", []) for _it in result.get("nami_list", [])],
-        sue_map or {}, _rec, jug, col, extra, None, True, by_uid, recommended_blocks)
+        sue_map or {}, _rec, jug, col, extra, None, True, by_uid, recommended_blocks,
+        pool_bans={int(_e["ban"]) for _e in result.get("sonota_excellent_list", [])})
 
 
 def _mogu_kabu_by_uid(store: str, date_str: str) -> "dict | None":

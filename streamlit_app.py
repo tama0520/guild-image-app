@@ -12280,19 +12280,20 @@ def _xpost_on(store: str) -> bool:
 # 4店舗と同じ「🧩 X投稿用の画像（最大8枚）」エディター（配置編集・完成画像プレビュー）を追加する。
 # 2026-12-07 後発：⑦／⑧では4店舗と同じく「確定済みなら従来の出力に 001.jpg〜 を追加」する（_xpost_finalize_add）。
 # 個別画像・結果テキストは従来どおりで、ZIP には出力フォルダの 001.jpg〜 も入る（_xpost_on は False のまま）。
-# AI文章欄は出さない。マルハン大山（YG用と二重所属）は「その他」から開いたとき（src=other）だけ。
-# スロバース用（_sloverse_stores.json の「その他」グループを含む）・YG用経由・既存店舗は対象外。
+# AI文章欄は出さない。
+# スロバース用（_sloverse_stores.json の「その他」グループを含む）・既存店舗は対象外。
+# 2026-12-28：YG用（YG用から開いた other_slump）の全店舗も対象。配置の保存キーは _xpost_mode で「その他」と分ける。
 _XPOST_OTHER_PAGES: "frozenset[str]" = frozenset({"other_slump"})
 
 
 def _xpost_other_mode(store: str) -> bool:
-    """「その他」店舗のスランプ付き結果（プレビュー専用のX投稿エディター）か。店舗の所属とページの両方で判定する。"""
+    """「その他」・YG用の店舗の結果ポスト（other_slump）のX投稿エディターか。店舗の所属とページの両方で判定する。"""
     try:
         if st.session_state.get("page") not in _XPOST_OTHER_PAGES:
             return False
         if not _is_other_store(store) or _is_sloverse_store(store):
             return False
-        return (not _other_store_cfg(store).get("_group")) or _other_slump_from_other(store)
+        return _other_store_cfg(store).get("_group", "") in ("", _YG_GROUP)
     except Exception:
         return False
 
@@ -12328,8 +12329,11 @@ def _xpost_view_on(store: str) -> bool:
 
 
 def _xpost_mode(store: str, with_slump: bool) -> str:
-    """配置を分けて保存する単位（結果ポスト用／スランプ付き × 通常／📝記入部分のみ）。"""
+    """配置を分けて保存する単位（結果ポスト用／スランプ付き × 通常／📝記入部分のみ）。
+    YG用から開いたときは yg_panel（マルハン大山を「その他」から開いたときの panel と混ざらないように）。"""
     _m = "panel" if _other_panel_table_on(store) else "slump" if with_slump else "auto"
+    if _is_yg_store(store) and not _other_slump_from_other(store):
+        _m = "yg_" + _m
     return _m + ("_manual" if st.session_state.get(f"_manual_preview_mode_{store}") else "")
 
 
@@ -12346,6 +12350,22 @@ def _xpost_confirmed(store: str, excel_name: str, with_slump: bool) -> bool:
     lay = _xpost_enforce_last(rec.get("layout"), rec.get("materials") or [])[0]   # 正規化だけ（固定ルールなし）
     sizes = {i: tuple(v) for i, v in (rec.get("sizes") or {}).items()}
     return bool(_xl.placed_ids(lay)) and rec.get("confirmed") == _xl.layout_hash(lay, sizes)
+
+
+def _xpost_preview_other_entry(store: str) -> bool:
+    """⑥のプレビューが、同じ店舗の別の入口（「その他」⇔YG用）で作ったものか。二重所属の店舗（_also_other）だけ見る。
+    プレビューは店舗ごとに1つなので、入口を移ってもそのまま残る。この間は配置を読み書きしない（もう一方の素材で上書きしないため）。"""
+    _k = f"_xpost_pv_entry_{store}"
+    _pv = st.session_state.get(f"auto_preview_imgs_{store}")
+    if not _pv or not (_is_yg_store(store) and _other_store_cfg(store).get("_also_other")):
+        st.session_state.pop(_k, None)
+        return False
+    _now = _other_slump_from_other(store)
+    _tag = st.session_state.get(_k)
+    if not _tag or _tag[0] != id(_pv):       # この入口で作った（作り直した）プレビュー
+        st.session_state[_k] = (id(_pv), _now)
+        return False
+    return _tag[1] != _now
 
 
 def _xpost_component():
@@ -13064,6 +13084,10 @@ def _xpost_editor(store: str, excel_name: str, with_slump: bool, exec_label: str
     import base64
     key = _xpost_key(store, excel_name, with_slump)
     st.markdown("### 🧩 X投稿用の画像（最大8枚）")
+    if _xpost_preview_other_entry(store):
+        st.info("ℹ️ ⑥のプレビューは別の入口（「その他」／YG用）で作ったものです。この入口で⑥のプレビューを作り直すと、"
+                "配置を編集できます（保存済みの配置は変更していません）。")
+        return
     order, imgs, meta, src = _xpost_materials(store, excel_name, with_slump)
     if not order:
         st.info("⑥でプレビューを作成すると、ここで素材を最大8枚の画像にまとめられます。")

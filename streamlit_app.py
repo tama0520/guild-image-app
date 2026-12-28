@@ -9453,7 +9453,7 @@ def _mogu_kabu_report_text(date, zen_dai_list: list, high_ratio_list: list, nami
                            store_name: str = "") -> str:
     """モグ玄・新宿歌舞伎町 スランプ付き結果ポスト用の結果テキスト（⑧・⑧📝で共通）。
     平均・勝ち台数・台数・台番範囲は既存の項目の値（all_avg_diff／_high_avg_of／count・total、
-    並びの ban_range・avg_diff、末尾の avg_diff・win_count・total）をそのまま使う。"""
+    並びの ban_range・avg_diff）をそのまま使う。"""
     _wd = "月火水木金土日"
     out: list[str] = ([f"{date.month}月{date.day}日（{_wd[date.weekday()]}）", ""] if date is not None else [])
     out += [f"【 {_MOGU_KABU_RESULT_TEXT_NAME} 】", "", "", "『  』", "『  』", "『  』", ""]
@@ -9492,13 +9492,11 @@ def _mogu_kabu_report_text(date, zen_dai_list: list, high_ratio_list: list, nami
     # 列：1入力＝1かたまり＝1行（_build_retsu_report_items の戻り値）。書式と平均は従来どおり
     # （かたまりの全台＝マイナス・±0も含む差枚を diff_raw から平均）。順は台番一覧と同じく最小台番の昇順
     _retsu = _grp_rows(sorted(retsu_list or [], key=lambda _it: min(_it.get("bans") or [0])))
-    # 末尾：結果テキストの既存表記（末尾⑤番台・末尾ゾロ目の台／ジャグラーの末尾…）・平均・勝ち台数/対象台数
+    # 末尾：結果テキストの既存表記（末尾⑤番台・末尾ゾロ目の台／ジャグラーの末尾…）だけ（平均・勝ち台数は出さない）
     _circ = dict(zip("0123456789", "⓪①②③④⑤⑥⑦⑧⑨"))
     _sue = [f"〇{'末尾ゾロ目の台' if _it['tail'] == 'ゾロ目' else '末尾' + _circ.get(_it['tail'], _it['tail']) + '番台'}"
-            f"　平均{_fmt_diff(int(_it['avg_diff']))}　{_it['win_count']}/{_it['total']}"
             for _it in suebangai_data or []]
     _sue += [f"〇{'ジャグラーの末尾ゾロ目番台' if _it['tail'] == 'ゾロ目' else 'ジャグラーの末尾' + _circ.get(_it['tail'], _it['tail']) + '番台'}"
-             f"　平均{_fmt_diff(int(_it['avg_diff']))}　{_it['win_count']}/{_it['total']}"
              for _it in jug_sue_data or []]
     # 4Fの優秀台：・【台番番台】機種名→差枚（5,000G以上の台だけ・差枚は問わない・差枚の多い順・同値は入力順）。
     # 差枚は総差枚と同じ diff_raw（台番一覧と同じ台）。「番台」はこの4Fの行だけに付ける
@@ -12251,7 +12249,8 @@ def _manual_kojin_on(df, diff, store: str, excel_name: str, previews,
         if _grp.empty:
             continue
         if _is_yushu:
-            _grp = _kojin_yushu_filter(_base, _grp, diff.loc[_grp.index], cfg, force_1k=force_1k)
+            _grp = _kojin_yushu_filter(_base, _grp, diff.loc[_grp.index], cfg, force_1k=force_1k,
+                                       all_units=_mogu_kabu_slump_on())
             if _grp.empty:
                 continue
         _bans |= {int(str(b).split(".")[0]) for b in _grp["台番"].dropna()}
@@ -17571,9 +17570,13 @@ def _resolve_kojin_name(df: pd.DataFrame, name: str) -> tuple[str, pd.DataFrame]
 
 
 def _kojin_yushu_filter(km: str, grp_all: pd.DataFrame, dr_all: pd.Series, cfg: dict,
-                        force_1k: bool = False) -> pd.DataFrame:
+                        force_1k: bool = False, all_units: bool = False) -> pd.DataFrame:
     """個別優秀台のマスク: Step3高配分と同じ条件でフィルター（index は元のまま）。
-    force_1k=True のとき差枚+1,000枚以上のみに絞る（秋葉原スランプ付き専用）。"""
+    force_1k=True のとき差枚+1,000枚以上のみに絞る（秋葉原スランプ付き専用）。
+    all_units=True のときは台を選ばず、その機種の全台を返す（モグ玄・新宿歌舞伎町の結果ポスト用だけ。
+    新宿歌舞伎町のデータに差枚が載らなくなり、差枚・ゲーム数で選ぶと機種ごと載らなくなるため）。"""
+    if all_units:
+        return grp_all.copy()
     dr_all = _jd(dr_all)   # 判定専用（戻り値は grp_all の行だけ＝表示値は変えない）
     if force_1k:
         return grp_all[dr_all.values >= 1000].copy()
@@ -21810,6 +21813,8 @@ def show_auto_page(with_slump: bool = False) -> None:
     # 🔍・📝・🔄・⑧・⑧📝・結果テキストは、すべてこのリストを使う。
     _mk_g5_rule = ({"min": _mk_g5, "son": sonota_extra_auto, "jug": jug_extra_auto, "off": set()} if _mk_g5 else None)
     _mk_g5_son = (sonota_extra_auto, _mk_g5) if _mk_g5 and sonota_extra_auto != "なし" else None   # 📝の単品の抽出用
+    if _mk_ui:   # ②高配分に同じ機種名が2回記入されていても1回だけ使う（画像・結果テキストの重複を防ぐ）
+        kojin_yushu_machines = list(dict.fromkeys(_m.strip() for _m in kojin_yushu_machines if (_m or "").strip()))
     if _mk_g5 and uploaded is not None:
         _mk_g5_df = _art_g5_games_df(uploaded.name, uploaded.getvalue(),
                                      os.path.getmtime(NAME_MAP_PATH) if os.path.exists(NAME_MAP_PATH) else 0.0)
@@ -21817,6 +21822,11 @@ def show_auto_page(with_slump: bool = False) -> None:
         _kz_eff = kojin_zentai_machines
         if _mogu_kabu_son_text(store) and not _ban_text_bans(_mogu_kabu_son_text(store), _mk_g5_df):
             _son_note.warning("⚠️ 台番テキストから、この日のデータにある台番を抽出できませんでした（⑥その他は0台になります）")
+        _mk_names = set(_mk_g5_df["機種名"])
+        _mk_miss = [_m for _m in kojin_yushu_machines if _m not in _mk_names]
+        if _mk_miss:
+            st.warning("⚠️ ②高配分（優秀台）の機種名が、この日のデータに見つかりません（画像と結果テキストに載りません）："
+                       + "、".join(_mk_miss))
         # 同じ機種を高配分にも記入していれば、高配分として扱う（外した機種にしない）
         _mk_g5_rule["off"] = _mk_g5_off["machines"] - {
             _resolve_kojin_name(_mk_g5_df, _m.strip())[0] for _m in kojin_yushu_machines if (_m or "").strip()}
@@ -21970,7 +21980,8 @@ def show_auto_page(with_slump: bool = False) -> None:
                             rec_ban_level=_rec_ban_level,
                             exclude_units=_unit_ex_state(store, _excel_stem),
                             # ②個別画像(全台)の機種は自動全台系を作らない（同名画像の二重生成を防ぐ）
-                            kojin_zentai_machines=({m.strip() for m in kojin_zentai_machines if m.strip()}
+                            # （モグ玄・新宿歌舞伎町の結果ポスト用は、全台を高配分に載せる②優秀台の機種も同じ扱い）
+                            kojin_zentai_machines=({m.strip() for m in list(kojin_zentai_machines) + (kojin_yushu_machines if _mk_ui else []) if m.strip()}
                                                    if kojin_enabled else set()),
                             # ③列仕掛けの掲載台はジャグラー統合・その他の優秀台へ重複掲載しない
                             # （案E1: 列画像・列専用ban_map は独立のまま。narabi_bans へは混ぜない）
@@ -22070,7 +22081,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                                         continue
                                     _kdr_all = _pv_diff.loc[_kgrp_all.index]
                                     # 正式な候補台を抽出（抽出条件・集計は変更しない）
-                                    _kgrp_p = _kojin_yushu_filter(_km, _kgrp_all, _kdr_all, get_store_config(store), force_1k=(with_slump and store == "秋葉原")).reset_index(drop=True)
+                                    _kgrp_p = _kojin_yushu_filter(_km, _kgrp_all, _kdr_all, get_store_config(store), force_1k=(with_slump and store == "秋葉原"), all_units=_mk_ui).reset_index(drop=True)
                                     _ky_add_pv = _high_unit_add_on()
                                     if _kgrp_p.empty and not _ky_add_pv:
                                         continue
@@ -22889,7 +22900,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                                 # _unit_ex_img_key() が別キーになって🎯選択を共有できない。
                                 _mgp = _kojin_yushu_filter(
                                     _km_base, _mga, _mda, _m_cfg,
-                                    force_1k=(with_slump and store == "秋葉原"),
+                                    force_1k=(with_slump and store == "秋葉原"), all_units=_mk_ui,
                                 ).reset_index(drop=True)
                                 # 🎯で候補台を**追加**できる（⑦🔍の②個別優秀台と同じ方式・同じ候補）:
                                 # 候補＝その機種の当日全台、既定掲載＝_kojin_yushu_filter の通過台
@@ -24768,7 +24779,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                             # force_1k は📝プレビュー・⑦・⑧本番と同じ判定を渡す（🎯キー共有のため）。
                             _mgp_e = _kojin_yushu_filter(
                                 _km_base_e, _mga_e, _mda_e, _me_cfg,
-                                force_1k=(with_slump and store == "秋葉原"),
+                                force_1k=(with_slump and store == "秋葉原"), all_units=_mk_ui,
                             ).reset_index(drop=True)
                             # 🎯で候補台を追加できる（📝プレビューと同じ判定・同じ候補・同じ安定キー）
                             _ky_add_e2 = _manual_all_ky_e and _high_unit_add_on()
@@ -25661,7 +25672,8 @@ def show_auto_page(with_slump: bool = False) -> None:
                 rec_ban_level=_rec_ban_level,
                 exclude_units=_unit_ex_state(store, os.path.splitext(uploaded.name)[0]),
                 # ②個別画像(全台)の機種は自動全台系を作らない（同名画像の二重生成を防ぐ）
-                kojin_zentai_machines=({m.strip() for m in kojin_zentai_machines if m.strip()}
+                # （モグ玄・新宿歌舞伎町の結果ポスト用は、全台を高配分に載せる②優秀台の機種も同じ扱い）
+                kojin_zentai_machines=({m.strip() for m in list(kojin_zentai_machines) + (kojin_yushu_machines if _mk_ui else []) if m.strip()}
                                        if kojin_enabled else set()),
                 # ③列仕掛けの掲載台はジャグラー統合・その他の優秀台へ重複掲載しない
                 # （案E1: 列画像・列専用ban_map は独立のまま。narabi_bans へは混ぜない）
@@ -26671,7 +26683,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                             _log(f"  個別(優秀台)「{_km}」: 該当台なし")
                             continue
                         _kdr_all  = diff_k.loc[_kgrp_all.index]
-                        _kgrp_p   = _kojin_yushu_filter(_km, _kgrp_all, _kdr_all, get_store_config(store), force_1k=(with_slump and store == "秋葉原"))
+                        _kgrp_p   = _kojin_yushu_filter(_km, _kgrp_all, _kdr_all, get_store_config(store), force_1k=(with_slump and store == "秋葉原"), all_units=_mk_ui)
                         _ky_add_e = _high_unit_add_on()
                         if _kgrp_p.empty and not _ky_add_e:
                             _log(f"  個別(優秀台)「{_km}」: 条件を満たす台なし")

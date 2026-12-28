@@ -913,8 +913,9 @@ _ART_G5_THR_FROM_OLD: "dict[str, str]" = {   # ⑥
 # 抽出へ渡す前に記事用の内部名へ変える（_mk_g5_internal）。画面・保存値はこちらの名前だけ
 _MK_G5_ON = "5,000G以上の台"
 _MK_G5_MODES: "tuple[str, ...]" = ("全台", _MK_G5_ON)                                       # ④⑤
-_MK_G5_OPTS: "list[str]" = [_o.replace(_ART_G5_AVG, _MK_G5_ON) for _o in _ART_G5_OPTS]      # ⑥（なし＋3つ）
-_MK_G5_THR_FROM_OLD: "dict[str, str]" = {_k: _v.replace(_ART_G5_AVG, _MK_G5_ON) for _k, _v in _ART_G5_THR_FROM_OLD.items()}
+_MK_G5_OPTS: "list[str]" = ["なし", _MK_G5_ON]                                              # ⑥
+_MK_G5_THR_FROM_OLD: "dict[str, str]" = {   # ⑥の旧設定（差枚の条件つき）はすべて「5,000G以上の台」へ読み替える
+    _k: _MK_G5_ON for _k in [*_ART_G5_THR_FROM_OLD, *(_o.replace(_ART_G5_AVG, _MK_G5_ON) for _o in _ART_G5_THR if _o != _ART_G5_AVG)]}
 
 
 def _mk_g5_internal(v: str) -> str:
@@ -9318,6 +9319,105 @@ def _mogu_kabu_f4_rows(store: str, df, diff=None) -> "list[dict]":
                   key=lambda _r: -_jdv(_r["diff"]))
 
 
+# モグ玄・新宿歌舞伎町（スランプ付き結果ポスト用）の⑥「台番テキスト」で指定した台の見出し
+_MOGU_KABU_SON_TITLE = "その他の単品ピックアップ"
+
+
+def _mogu_kabu_son_key(store: str) -> str:
+    """⑥「台番テキスト」の session_state キー（貼り付けた原文のまま、Excel＝日付単位で auto_page_inputs.json に保存）。"""
+    return f"sonota_ban_text_{store}"
+
+
+def _mogu_kabu_son_text(store: str) -> str:
+    """⑥「台番テキスト」の原文。モグ玄・新宿歌舞伎町のスランプ付き以外と、空白・改行だけのときは ""（＝モードに従う）。"""
+    _t = str(st.session_state.get(_mogu_kabu_son_key(store), "") or "") if _mogu_kabu_slump_on() else ""
+    return _t if _t.strip() else ""
+
+
+def _ban_text_bans(text: str, df) -> "list[int]":
+    """文章・表をそのまま貼ったテキストから、df に実在する台番だけを入力順・重複なしで返す（範囲の展開は parse_ranges）。
+    台番が1番台から始まる店舗では BIG・REG・日付などの小さい数も台番と同じ値になるため、行ごとに次の順で決める：
+    ① 見出し行に「台番」の列がある表はその列だけ　② 「N番台」「台番N」と書いた数だけ
+    ③ それ以外は、日付・単位・符号・項目名の付いた数と機種名の中の数を除き、行の最初の台番（機種名が書いてあれば
+       その機種の台番）から始まる並びだけ。後ろに台番でない数が続く行は表のデータ行とみなし、先頭の台番だけにする。"""
+    _info: "dict[int, tuple[str, int]]" = {}
+    for _b, _n, _g in zip(df["台番"], df["機種名"], df["ゲーム数"]):
+        if pd.notna(_b) and str(_b).split(".")[0].isdigit():
+            _info.setdefault(int(_b), (str(_n), 0 if pd.isna(_g) else int(_g)))
+    _nf = lambda _s: re.sub(r"[〜～−–‐―]", lambda _m: "~" if _m.group() in "〜～" else "-", unicodedata.normalize("NFKC", _s))
+    # 機種名（変換前の名前も）。長い名前から当てる
+    _names: "dict[str, str]" = {_nf(str(_k)): str(_v) for _k, _v in load_name_map()[0].items()}
+    _on = {_n for _n, _ in _info.values()}
+    _names.update({_nf(_n): _n for _n in _on})
+    _names = {_k: _names[_k] for _k in sorted(_names, key=len, reverse=True) if len(_k) >= 2 and re.search(r"\D", _k)}
+    _num = r"\d+(?:-\d+)?(?:\+\d+(?:-\d+)?)*"
+    _val = r"(?<!\d)(?:\d{1,3}(?:,\d{3})+(?!\d)|\d+)(?:\.\d+)?"
+    _out: "list[int]" = []
+    _add = lambda _s: _out.extend(_b for _r in parse_ranges(_s) for _b in _r if _b in _info)
+    _hcol = None
+    for _raw in text.splitlines():
+        _l = _nf(re.sub(r"[\u2460-\u24ff\u2776-\u2793]", " ", _raw))
+        _l = re.sub(r"\d+(?:-\d+){2,}|(?:\d+-)?\d{6,}", " ", _l)   # 2026-12-24・電話番号など
+        _cells = [_c.strip() for _c in _l.split("\t")]
+        if len(_cells) > 1 and any(_c in ("台番", "台番号", "台No", "台No.") for _c in _cells):
+            _hcol = next(_i for _i, _c in enumerate(_cells) if _c in ("台番", "台番号", "台No", "台No."))
+            continue
+        if _hcol is not None and len(_cells) > _hcol:
+            _add(re.sub(r"番台?$", "", _cells[_hcol]))
+            continue
+        # 範囲の前後の空白・「番台」をそろえる（1301番台~1303番台・1301 - 1303 → 1301-1303）
+        _l = re.sub(r"(?<=\d)(?:番台?)?(?:\s*~\s*|-|\s+-\s+)(?=\d+番)", "-", _l)
+        _l = re.sub(r"(?<=\d)(?:\s*~\s*|\s+-\s+)(?=\d)", "-", _l)
+        _l = re.sub(r"(?<=\d)\s+\+\s+(?=\d)", "+", _l)
+        # ② 番台・台番と書いてある数
+        _ex = [_m.group(1) or _m.group(2) for _m in re.finditer(
+            rf"(?<![\d,.])({_num}(?:[、・,/&と]{_num})*)番(?!目|手|人)|台番号?[\s:はが]*({_num}(?:[、・,/&と]{_num})*)", _l)]
+        if _ex:
+            for _e in _ex:
+                _add(re.sub(r"[、・/&と]", ",", _e))
+            continue
+        # ③ 機種名と、台番ではない数を除く
+        _hit: "set[str]" = set()
+        for _k, _v in _names.items():
+            if _k in _l:
+                if _v in _on:
+                    _hit.add(_v)
+                _l = _l.replace(_k, " \x00 ")
+        for _p in (r"(?<!\d)(?:20\d\d[/.\-年])?(?:1[0-2]|0?[1-9])[/月](?:3[01]|[12]\d|0?[1-9])日?(?![\d/])",   # 日付
+                   r"\d{1,2}:\d{2}|(?<!\d)1/\d+(?:\.\d+)?|(?<!\d)\d+/\d+(?=台)",                             # 時刻・確率・台数
+                   r"(?:差枚数?|ゲーム数?|G数|総?回転数?|BIG|REG|BB|RB|ART|AT|平均|合算|勝率|設定|末尾)[\s:=は]*[+\-]?" + _val,
+                   r"(?:→|⇒|▲|△|±|×|(?<![\d+\-])[+\-])\s*[+\-]?" + _val,                                    # 矢印・符号
+                   r"(?<!\d)(?:1?\d,\d{3}(?!\d)|\d+)(?:\.\d+)?\s*(?:G|枚|ゲーム|回|%|円|位)",                                                   # 単位
+                   r"(?<![\d,])\d{1,2},\d{3}(?![\d,])|(?<!\d)\d{1,2}\.\d+|\d+\.\d{1,2}(?!\d)",               # 1,200・4.5
+                   r"^\s*\d{1,2}[.)]\s"):                                                                   # 箇条書きの番号
+            _l = re.sub(_p, " \x01 ", _l, flags=re.I)
+        # 文字に付いた数は台番としない（助詞の前・3桁以上で文字の後ろは可）
+        _tk = [_m for _m in re.finditer(rf"(?<![\d]){_num}", _l)
+               if not re.match(r"[^\W\d_]", _l[_m.end():_m.end() + 1] or " ") or re.match(r"[とがはもをのやで]", _l[_m.end():])]
+        _tk = [_m for _m in _tk if len(re.match(r"\d+", _m.group()).group()) >= 3
+               or not re.search(r"[^\W\d_]-?$", _l[:_m.start()])]
+        _bs = [[_b for _r in parse_ranges(_m.group()) for _b in _r] for _m in _tk]
+        _st = next((_i for _i, _b in enumerate(_bs) if any(_x in _info and _info[_x][0] in _hit for _x in _b)),
+                   next((_i for _i, _b in enumerate(_bs) if any(_x in _info for _x in _b)), None))
+        if _st is None:
+            continue
+        _own = {_info[_x][1] for _x in _bs[_st] if _x in _info and _info[_x][1] >= 100}
+        _txt = bool(_hit) or bool(re.search(r"[^\W\d_]|[\x00\x01]", _l))
+        _rest = [_x for _b in _bs[_st + 1:] for _x in _b]
+        _data = any(_x in _own for _x in _rest[:2]) or (_txt and any(_x not in _info for _x in _rest)) or (
+            "\t" in _raw and _txt)
+        for _i in range(_st, len(_tk)):
+            # 2台目からは「、・/と」でつないだもの。それ以外は、データ行なら終わり。除いた数（差枚など）の後ろは、
+            # 別の機種名か自分の値（次も除いた数）が付いているときだけ台番とみなす（「5 +800 3 10」の 3・10 は BIG・REG）
+            _gap = _l[_tk[_i - 1].end():_tk[_i].start()] if _i > _st else "、"
+            if not re.fullmatch(r"\s*[、・/&と]\s*", _gap) and (_data or (
+                    "\x01" in _gap and not re.search(r"[^\W\d_]|\x00", _gap)
+                    and "\x01" not in _l[_tk[_i].end():(_tk[_i + 1].start() if _i + 1 < len(_tk) else None)])):
+                break
+            _add(_tk[_i].group())
+    return list(dict.fromkeys(_out))
+
+
 def _nami_range_line(item: dict, df=None) -> str:
     """結果テキストの並び1つ分の台番の行「開始-終了番台(N台)」。差枚・平均・勝率は書かない（全店舗共通）。
     台番は並びの既存データ（bans）、台数は実在する対象台数（count）をそのまま使う。
@@ -12025,9 +12125,10 @@ def _art_g5_thr_value(store: str, field, date_val) -> str:
 
 
 def _mk_g5_thr_value(store: str, field, date_val) -> str:
-    """⑥（モグ玄・新宿歌舞伎町の結果ポスト用）の現在値。解決順は従来と同じ（記憶値 → 日付の値 → 初期値）で、旧設定は読み替える。"""
-    _v = _jug_auto_mem_resolve(store, field, date_val, opts=_MK_G5_OPTS + list(_MK_G5_THR_FROM_OLD))
-    return _MK_G5_THR_FROM_OLD.get(_v, _v)
+    """⑥（モグ玄・新宿歌舞伎町の結果ポスト用）の現在値。解決順は従来と同じ（記憶値 → 日付の値）で、旧設定は読み替える。未設定は「なし」。"""
+    _mem = (_load_art_shared_inputs().get(store) or {}).get(field)
+    return next((_MK_G5_THR_FROM_OLD.get(_v, _v) for _v in (_mem, date_val)
+                 if _v in _MK_G5_OPTS or _v in _MK_G5_THR_FROM_OLD), "なし")
 
 
 def _save_jug_auto_mem(store: str, field: str, widget_key: str, then=None, then_args=(),
@@ -13758,6 +13859,7 @@ def _auto_input_keys(store: str) -> list[str]:
     if store in _MOGU_SL_STORES:
         # モグ玄・新宿歌舞伎町：④末尾の欄ごとのモード（旧 suebangai_mode／jug_sue_mode の値は変えずに残す）
         keys += [f"{_p}_mode_{i}" for _p in ("suebangai", "jug_sue") for i in range(1, 4)]
+        keys += [_mogu_kabu_son_key(store)]   # ⑥「台番テキスト」の原文
     return keys
 
 
@@ -20302,7 +20404,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                     if _mogu_kabu_slump_on():
                         # 下の st.rerun() は⑥を描く前に止まり、台番テキストが session_state から消える。
                         # 取得失敗では入力済みの内容を残す（④プレビュー後の b24554a と同じ入れ直し）
-                        for _vr_keep in (f"variety_range_{store}", _mogu_kabu_f4_key(store),
+                        for _vr_keep in (f"variety_range_{store}", _mogu_kabu_f4_key(store), _mogu_kabu_son_key(store),
                                          *(f"{_p}_mode_{_i}" for _p in ("suebangai", "jug_sue") for _i in range(1, 4))):
                             if _vr_keep in st.session_state:
                                 st.session_state[_vr_keep] = st.session_state[_vr_keep]
@@ -20897,6 +20999,12 @@ def show_auto_page(with_slump: bool = False) -> None:
         jug_extra_auto = st.session_state.get(f"jug_extra_auto_{_kojin_ns(store)}", "なし")
         if _mk_ui:   # 抽出へは内部名で渡す（画面・保存値は _MK_G5_OPTS のまま）
             sonota_extra_auto, jug_extra_auto = _mk_g5_internal(sonota_extra_auto), _mk_g5_internal(jug_extra_auto)
+            # ⑥「台番テキスト」に入力があれば、自動抽出はしない（画面の選択・保存値は変えない）。
+            # 欄を描く前に使うため、値が無いときは空にせずこの日付の保存値を入れておく
+            if _mogu_kabu_son_key(store) not in st.session_state:
+                st.session_state[_mogu_kabu_son_key(store)] = _kojin_default(_auto_xl, store, _mogu_kabu_son_key(store))
+            if _mogu_kabu_son_text(store):
+                sonota_extra_auto = jug_extra_auto = "なし"
         if jug_extra_auto not in (_ART_G5_OPTS if _mk_ui else _MOGU_JUG_AUTO_OPTS if _mshino_ui else _JUG_AUTO_OPTS):
             jug_extra_auto = "なし"
         if _mk_ui or _mshino_ui:
@@ -21167,7 +21275,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                                             _mk_keep_widgets(("jug_sue_enabled", "jug_sue_tail_input_1", "jug_sue_tail_input_2",
                                                               "jug_sue_tail_input_3", "jug_sue_mode_1", "jug_sue_mode_2",
                                                               "jug_sue_mode_3", f"variety_range_{store}",
-                                                              _mogu_kabu_f4_key(store)))
+                                                              _mogu_kabu_f4_key(store), _mogu_kabu_son_key(store)))
                                         st.rerun()
                                 except Exception as _e:
                                     st.error(f"❌ エラー: {_e}")
@@ -21362,7 +21470,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                                         for _ci in range(len(_jprev_list)):
                                             st.session_state[f"jug_sue_ck_{store}_{_ci}"] = True
                                         if _mk_ui:   # 通常の末尾と同じ：この後の⑥の欄を描く前に止まるため値を残す
-                                            _mk_keep_widgets((f"variety_range_{store}", _mogu_kabu_f4_key(store)))
+                                            _mk_keep_widgets((f"variety_range_{store}", _mogu_kabu_f4_key(store), _mogu_kabu_son_key(store)))
                                         st.rerun()
                                 except Exception as _e:
                                     st.error(f"❌ エラー: {_e}")
@@ -21640,6 +21748,12 @@ def show_auto_page(with_slump: bool = False) -> None:
         # 単品ピックアップ・ジャグラーの優秀台の閾値（1つだけON・全部OFF＝なし）と、バラエティの優秀台
         #（モグ玄・新大久保の結果ポスト用はバラエティなし）
         st.markdown(f"### {_sec_num()} その他")
+        if _mk_ui:   # 入力があればこの台番だけを⑥に載せる（下の2項目の自動抽出より優先）
+            _son_key = _mogu_kabu_son_key(store)
+            st.text_area("台番テキスト（台番を含むテキストをそのまま貼り付け）",
+                         value=st.session_state.get(_son_key, ""), key=_son_key, height=110,
+                         on_change=_save_auto_inputs, args=(store, _auto_xl))
+            _son_note = st.empty()
         _mk_thr_row("単品ピックアップ", f"sonota_extra_auto_{_kojin_ns(store)}", (_MK_G5_OPTS if _mk_ui else _SONOTA_AUTO_OPTS),
                     _sonota_auto_mem_field(store), "その他の優秀台 抽出閾値", store, _auto_xl)
         _mk_thr_row("ジャグラーの優秀台", f"jug_extra_auto_{_kojin_ns(store)}", (_MK_G5_OPTS if _mk_ui else _MOGU_JUG_AUTO_OPTS),
@@ -21701,6 +21815,8 @@ def show_auto_page(with_slump: bool = False) -> None:
                                      os.path.getmtime(NAME_MAP_PATH) if os.path.exists(NAME_MAP_PATH) else 0.0)
         kojin_zentai_machines, _, _, _mk_g5_off = _art_g5_filter_inputs(_mk_g5_df, _mk_g5, kojin_zentai_machines, [], [])
         _kz_eff = kojin_zentai_machines
+        if _mogu_kabu_son_text(store) and not _ban_text_bans(_mogu_kabu_son_text(store), _mk_g5_df):
+            _son_note.warning("⚠️ 台番テキストから、この日のデータにある台番を抽出できませんでした（⑥その他は0台になります）")
         # 同じ機種を高配分にも記入していれば、高配分として扱う（外した機種にしない）
         _mk_g5_rule["off"] = _mk_g5_off["machines"] - {
             _resolve_kojin_name(_mk_g5_df, _m.strip())[0] for _m in kojin_yushu_machines if (_m or "").strip()}
@@ -38451,10 +38567,16 @@ def _mogu_kabu_lists(store: str, d, df, zen, high, nami, sue_map: dict, rec_map:
     if _f4:
         extra_map = {_k: _v for _k, _v in (extra_map or {}).items() if _k != _f4_fn}
         extra_map[_f4_fn] = [_r["ban"] for _r in _f4]
+    # ⑥「台番テキスト」に入力があるときは、その台番だけを1つのカテゴリに載せる（ジャグラーも分けない。自動抽出の台は使わない）
+    _son_t = _mogu_kabu_son_text(store)
+    if _son_t:
+        jug, single_bans, pool_on = [], None, False
     if single_bans and _art_g5_min(store):
         # 📝・⑧📝の単品にも、4F・バラエティに載せた台を重ねない（🔍・⑧は単品の候補から元々外れている）
         _in_extra = {int(_b) for _v in (extra_map or {}).values() for _b in _v or []}
         single_bans = [_b for _b in single_bans if int(_b) not in _in_extra]
+    if _son_t:   # ほかのカテゴリに載った台は _ban_list_blocks_from が台番単位で外す
+        pool_bans = set(_ban_text_bans(_son_t, df))
     blocks, pool = _ban_list_blocks_from(df, zen, high, nami, sue_map, rec_map, jug_bans=jug,
                                          retsu_map=col_map, extra_map=extra_map, single_bans=single_bans,
                                          pool_bans=pool_bans)
@@ -38496,11 +38618,11 @@ def _mogu_kabu_lists(store: str, d, df, zen, high, nami, sue_map: dict, rec_map:
             _b["atoms"] = sorted(_b["atoms"], key=lambda _a: _o.get(_a[0]["name"], len(_o)))
     # 単品の自動補充は⑤に載った機種を機種単位で外す（同じ台は元々入らない。閾値違いの同機種も重ねない）
     _rec_names = {_r["name"] for _b in blocks if _b["kind"] == "rec" for _a in _b["atoms"] for _r in _a}
-    pool = [_r for _r in pool if _r["name"] not in _rec_names] if pool_on else []
+    pool = pool if _son_t else [_r for _r in pool if _r["name"] not in _rec_names] if pool_on else []
     if pool:
         # 🔍・⑧の単品も📝と同じくブロックとして渡す。grow の行数計算に入るので、残りセルの数に関係なく全台が載る
         _k = _BAN_LIST_KINDS["single"]
-        blocks.append({"kind": "single", "title": _k["title"], "color": _k["color"], "sep": _k["sep"],
+        blocks.append({"kind": "single", "title": _MOGU_KABU_SON_TITLE if _son_t else _k["title"], "color": _k["color"], "sep": _k["sep"],
                        "atoms": [[_r] for _r in pool]})
     if not blocks:
         return None, []

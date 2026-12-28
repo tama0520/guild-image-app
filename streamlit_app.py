@@ -852,9 +852,10 @@ _SLUMP_PANEL_STORES: "frozenset[str]" = frozenset({"BEAM新井薬師", "ラ・�
     "SAP北野"})
 
 
-# YG用（「YG用」から開いた other_slump）の全店舗に共通で効く画像の設定（機種パネル＋表）。3項目の意味は秋葉原の slump_page と同じ
-# （スランプなし／差枚数の列なし／ピンクバーなし）。文章・抽出・集計は変えない。
-_YG_PAGE_OPT: dict = {"result_format": "panel_table", "diff_column": False, "summary_bar": False}
+# YG用（「YG用」から開いた other_slump）の全店舗に共通で効く設定。画像の3項目の意味は秋葉原の slump_page と同じ
+# （スランプなし／差枚数の列なし／ピンクバーなし）。結果テキストは「その他」と同じ簡略版（simple）。抽出・集計は変えない。
+_YG_PAGE_OPT: dict = {"result_format": "panel_table", "diff_column": False, "summary_bar": False,
+                      "result_text_format": "simple"}
 
 
 # 「その他」（「その他」から開いた other_slump）の全店舗に共通で効く設定（マルハン大山の正式仕様と同じ値）。
@@ -11763,7 +11764,8 @@ def _yg_paste_resolve(text: str, units):
 def _yg_paste_report_body(store: str, df) -> "str | None":
     """大山オーシャン（YG貼り付け欄）の結果テキスト本文（全台系候補／ニブイチ以上の高ベース候補）。
     貼り付け欄の解析（_yg_paste_resolve）をそのまま再利用し、差枚は渡された df の
-    補正後差枚を使う（再補正しない）。対象外・欄が空・データなしは None（従来形式）。"""
+    補正後差枚を使う（再補正しない）。対象外・欄が空・データなしは None（従来形式）。
+    簡略版（_result_text_simple）では機種の行を「・機種名」だけにする（見出し・掲載機種・順番は同じ）。"""
     if not _yg_paste_on(store) or df is None or getattr(df, "empty", True):
         return None
     _txt = str(st.session_state.get(_yg_paste_key(store), "") or "")
@@ -11781,12 +11783,16 @@ def _yg_paste_report_body(store: str, df) -> "str | None":
         # マイナスだけ😇。0枚は fmt_diff の「±0枚」。
         return f"{b})" + ("😇" if v < 0 else fmt_diff(v))
 
+    _names = _result_text_simple(store)
     out = ["⭐️もちろん単品優秀台も全体から⭐️", "――――――――――――――――――――"]
     if zen:
         out.append("✅全台系候補")
         for i, m in enumerate(zen):
             g = _d[_d["_mn"] == m].sort_values("_ban")
             if g.empty:
+                continue
+            if _names:
+                out.append(f"・{m}")
                 continue
             s = _stat_from_diff(g["_df"])
             if i:
@@ -11802,13 +11808,13 @@ def _yg_paste_report_body(store: str, df) -> "str | None":
         if g.empty:
             continue
         avg = float(g["_df"].mean())
-        blocks.append((len(g_all), avg, [f"📍{m}({len(g_all)}台)"]
+        blocks.append((len(g_all), avg, [f"・{m}"] if _names else [f"📍{m}({len(g_all)}台)"]
                        + [_ln(b, v) for b, v in zip(g["_ban"], g["_df"])]))
     # 並び：当日の総設置台数が多い順 → 同台数は指定台番の平均差枚が高い順 → 同値は貼り付け順（安定ソート）
     blocks.sort(key=lambda x: (-x[0], -x[1]))
     if blocks:
         out.append("✅ニブイチ以上の高ベース候補")
-        out.append("\n\n".join("\n".join(b) for _n, _a, b in blocks))
+        out.append(("\n" if _names else "\n\n").join("\n".join(b) for _n, _a, b in blocks))
         out.append("")
     out += ["その他、単品優秀台も👍", "詳細は画像👇"]
     return "\n".join(out)

@@ -831,7 +831,7 @@ def _other_panel_on(store: str) -> bool:
 #   設定の panel=false はプロセス再起動まで反映されない。確実に止めるため
 #   コード側でも明示する（既定は空＝従来どおり設定値だけで判定）。
 _OTHER_NO_PANEL_PAGES: "frozenset[str]" = frozenset({"other_slump"})
-_OTHER_NO_PANEL_STORES: "frozenset[str]" = frozenset({"プレサス飯田橋"})
+_OTHER_NO_PANEL_STORES: "frozenset[str]" = frozenset()   # プレサス飯田橋も機種パネルを付ける（78a2a77 を更新）
 
 
 # スランプ付き結果ポストで機種パネルを付けてよい「ページ × 店舗」（2026-10-01）。
@@ -857,10 +857,16 @@ _YG_PAGE_OPT: dict = {"result_format": "panel_table", "diff_column": False, "sum
                       "machine_panel": False}
 
 
+# 「その他」（「その他」から開いた other_slump）の全店舗に共通で効く設定（マルハン大山の正式仕様と同じ値）。
+# 4項目は独立。_other_stores.json のその店舗の行に同じ項目を書くと、店舗の値を優先する。YG用・スロバース用には効かない。
+_OTHER_PAGE_OPT: dict = {"result_format": "panel_table", "diff_column": False, "summary_bar": False,
+                         "result_text_format": "simple"}
+
+
 def _other_page_opt(store: str, key: str):
-    """「その他」の結果ポスト（other_slump）だけに効く店舗別設定の値（未設定・対象外の入口は None）。
-    YG用経由は全店舗共通の _YG_PAGE_OPT、スロバース用は None。YG用と二重所属の店舗は参照行に書き、
-    「その他」から開いたとき（src=other）だけ効く。
+    """結果ポスト（other_slump）だけに効く設定の値（対象外の入口は None）。
+    「その他」は全店舗共通の _OTHER_PAGE_OPT（_other_stores.json の店舗の値を優先）、YG用経由は全店舗共通の
+    _YG_PAGE_OPT、スロバース用は None。YG用と二重所属の店舗は「その他」から開いたとき（src=other）だけ「その他」の値。
     エスパス店舗のスランプ付き結果ポスト（auto_slump）は STORE_CONFIG の slump_page を読む（秋葉原・上野本館・上野新館・新小岩）。
     結果ポスト用（auto）は STORE_CONFIG の auto_page を読む（渋谷新館・赤坂見附・稲毛）。
     記事用（auto_article）は STORE_CONFIG の article_page を読む（新宿歌舞伎町）。"""
@@ -877,10 +883,11 @@ def _other_page_opt(store: str, key: str):
         if _pg != "other_slump":
             return None
         _c = _other_store_cfg(store)
-        if _c.get("_group"):
-            _c = ((_c.get("_other_over") or {}) if _other_slump_from_other(store)
-                  else _YG_PAGE_OPT if _c["_group"] == _YG_GROUP else {})
-        return _c.get(key)
+        if not _c:
+            return None
+        if _c.get("_group") and not _other_slump_from_other(store):
+            return (_YG_PAGE_OPT if _c["_group"] == _YG_GROUP else {}).get(key)
+        return {**_OTHER_PAGE_OPT, **(_c.get("_other_over") or _c)}.get(key)
     except Exception:
         return None
 
@@ -942,11 +949,42 @@ def _slump2_page_label(store: str) -> str:
             else "スランプ付き結果ポスト用")
 
 
+def _old_side_keep_on(store: str) -> bool:
+    """「その他」の結果ポスト（パネル＋表）か。_side.jpg は作らず、出力フォルダの過去分は消さない（YG用・スロバース用は対象外）。"""
+    _c = _other_store_cfg(store)
+    return bool(st.session_state.get("page") == "other_slump" and _c
+                and (not _c.get("_group") or _other_slump_from_other(store)) and _other_panel_table_on(store))
+
+
 def _old_slump_sheets(store: str, dir_path: str) -> "set[str]":
-    """スランプ画像を作らない画面で、出力フォルダに前から残っているスランプ一覧の名前（ZIP に入れない。ファイルは消さない）。"""
+    """スランプ画像を作らない画面で、出力フォルダに前から残っているスランプ画像の名前（ZIP に入れない。ファイルは消さない）。"""
+    if _old_side_keep_on(store) and os.path.isdir(dir_path):
+        return {_f for _f in os.listdir(dir_path) if _f.endswith("_side.jpg")}
     if not _slump_image_off(store) or not os.path.isdir(dir_path):
         return set()
     return {_f for _f in os.listdir(dir_path) if re.fullmatch(r"(\d{2}_)?" + re.escape(_MOGU_SHEET_FN), _f)}
+
+
+def _old_slump_imgs(store: str, dir_path: str) -> "set[str]":
+    """「その他」：出力フォルダに残る旧仕様（表の下にスランプ欄）の画像の名前。📝の一覧と📝・⑦のZIPに入れない（ファイルは消さない）。
+    スランプ欄は下端まで専用色 C_SLUMP_AREA_BG で塗られ、新仕様の下端は表になる。この画素の色だけで見分ける
+    （名前・更新時刻・寸法は使わない。開けない画像・手置きの画像は従来どおり出力する）。"""
+    if not _old_side_keep_on(store) or not os.path.isdir(dir_path):
+        return set()
+    _out = set()
+    for _f in os.listdir(dir_path):
+        if not _f.lower().endswith((".jpg", ".jpeg")):
+            continue
+        try:
+            with Image.open(os.path.join(dir_path, _f)) as _im:
+                _px = _im.convert("RGB").crop((0, _im.height - 6, _im.width, _im.height - 1))
+            _r, _g, _b = ImageChops.difference(_px, Image.new("RGB", _px.size, C_SLUMP_AREA_BG)).split()
+            _hist = ImageChops.lighter(ImageChops.lighter(_r, _g), _b).histogram()
+            if sum(_hist[:31]) >= sum(_hist) * 0.95:
+                _out.add(_f)
+        except Exception:
+            pass
+    return _out
 
 
 def _table_diff_col_off() -> bool:
@@ -1019,9 +1057,8 @@ _SHINKOIWA_REC_TITLES: "tuple[str, ...]" = (
 
 def _other_panel_table_on(store: str) -> bool:
     """「その他」の結果ポスト（other_slump）を「パネル＋表」（スランプグラフなし）で作る店舗か。
-    store_settings/_other_stores.json のその店舗に "result_format": "panel_table" と書いたときだけ True。
-    未設定の店舗・スロバース用は False（従来どおり）。YG用経由は _YG_PAGE_OPT で True（パネルは付けない）。
-    YG用と二重所属の店舗は参照行に書き、「その他」から開いたとき（src=other）だけ効く。"""
+    「その他」は _OTHER_PAGE_OPT で全店舗 True。スロバース用は False（従来どおり）。
+    YG用経由は _YG_PAGE_OPT で True（パネルは付けない）。"""
     return _other_page_opt(store, "result_format") == "panel_table"
 
 
@@ -5649,7 +5686,7 @@ def show_other_store_page() -> None:
         # 選択中の店舗がこの一覧に無いときは先頭の店舗（旧 selectbox の初期値と同じ）。
         _sel = _cur if _cur in _names else _names[0]
         _sel_fmt = _other_store_cfg(_sel)
-        _sel_fmt = (_sel_fmt.get("_other_over") or _sel_fmt).get("result_format")
+        _sel_fmt = (_sel_fmt.get("_other_over") or _sel_fmt).get("result_format", _OTHER_PAGE_OPT["result_format"])
         if st.button("📊 結果ポスト用" if _sel_fmt == "panel_table" else "📊 スランプ付き結果", key="other_slump_btn",
                      type="primary", use_container_width=True):
             _navigate("other_slump", store=_sel,
@@ -6585,7 +6622,7 @@ def _rm_stale_image(output_dir: str, base_fn: str, log=None) -> list[str]:
     output_dir はローカルで営業日ごとに再利用されるため、縦版・横版とも残さない。
     戻り値: 実際に削除したファイル名リスト。"""
     _stem = os.path.splitext(base_fn)[0]
-    _targets = {base_fn, f"{_stem}_side.jpg"}
+    _targets = {base_fn} if _old_side_keep_on(st.session_state.get("selected_store")) else {base_fn, f"{_stem}_side.jpg"}
     _removed: list[str] = []
     try:
         for _f in os.listdir(output_dir):
@@ -24942,7 +24979,8 @@ def show_auto_page(with_slump: bool = False) -> None:
             if not _IS_CLOUD:
                 st.info(f"📁 `{output_dir}`")
             if os.path.isdir(output_dir):
-                _m_old_ss = _old_slump_sheets(store, output_dir)   # 前に保存したスランプ一覧（今回の生成物ではない）
+                # 前に保存したスランプ一覧・横版・旧仕様のスランプ付き画像（今回の生成物ではない）
+                _m_old_ss = _old_slump_sheets(store, output_dir) | _old_slump_imgs(store, output_dir)
                 _m_imgs = sorted(
                     f for f in os.listdir(output_dir)
                     if f.lower().endswith((".png", ".jpg", ".jpeg")) and f not in _m_old_ss
@@ -24985,7 +25023,7 @@ def show_auto_page(with_slump: bool = False) -> None:
             """, height=_h_m)
             if os.path.isdir(output_dir):
                 try:
-                    _m_zip_data = _make_zip_bytes(output_dir, exclude=_OUT_EXCLUDE | _old_slump_sheets(store, output_dir))
+                    _m_zip_data = _make_zip_bytes(output_dir, exclude=_OUT_EXCLUDE | _m_old_ss)
                     if _IS_CLOUD:
                         if _auto_zip_slot is not None:
                             with _auto_zip_slot:
@@ -27134,7 +27172,8 @@ def show_auto_page(with_slump: bool = False) -> None:
             # ── ZIPデータをセッションに保存（ボタン直下スロットへ後で表示）──
             if os.path.isdir(output_dir):
                 try:
-                    _zip_data = _make_zip_bytes(output_dir, exclude=_OUT_EXCLUDE | _old_slump_sheets(store, output_dir))
+                    _zip_data = _make_zip_bytes(output_dir, exclude=(
+                        _OUT_EXCLUDE | _old_slump_sheets(store, output_dir) | _old_slump_imgs(store, output_dir)))
                     if _IS_CLOUD:
                         st.session_state[f"_auto_zip_data_{store}"] = _zip_data
                         st.session_state[f"_auto_zip_stem_{store}"] = dir_stem

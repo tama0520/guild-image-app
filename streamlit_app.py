@@ -585,8 +585,9 @@ STORE_CONFIG: dict[str, dict] = {
     # article_page：記事用（page=auto_article）だけに効く画像の設定。3項目の意味は秋葉原の slump_page と同じ
     # （機種パネル＋表・スランプなし／差枚数の列なし／ピンクバーなし）。文章・抽出・集計は変えない。
     # games_min：②全台系・高配分／③並び／④末尾／⑤オススメ／⑥その他をゲーム数基準で作る（_art_g5_min で読む）。
+    # auto_preview_btn=False … 「🔍 自動でプレビュー作成」ボタンを出さない（処理は残す。📝は従来どおり）。
     "新宿歌舞伎町": {"article_page": {"result_format": "panel_table", "diff_column": False, "summary_bar": False,
-                                      "games_min": 5000}},
+                                      "games_min": 5000, "auto_preview_btn": False}},
     # slump2_page：結果ポスト用（page=auto_slump2）だけに効く設定（_other_page_opt で読む）。2項目は独立。
     #   slump_image=False … スランプ画像を取得も生成もしない（一覧表の画像だけにする）
     #   ban_list_columns="bonus" … 一覧表の列を 機種名｜台番｜回転数｜BIG｜REG｜AT にする（差枚数の列を外す）
@@ -28884,7 +28885,10 @@ def show_auto_article_page() -> None:
         if _art_auto_previews is None or _art_unit_regen:
             _art_full_btn = False
             _art_manual_btn = False
-            if _art_auto_previews is None:
+            if _art_auto_previews is None and _other_page_opt(store, "auto_preview_btn") is False:
+                # 「🔍 自動でプレビュー作成」は出さず、📝を横幅いっぱいに出す（新宿歌舞伎町の記事用だけ）
+                _art_manual_btn = st.button("📝 記入部分のみプレビュー作成", key="art_manual_preview_btn", use_container_width=True)
+            elif _art_auto_previews is None:
                 _apbc1, _apbc2 = st.columns(2)
                 with _apbc1:
                     _art_full_btn = st.button("🔍 自動でプレビュー作成", key="art_preview_btn", use_container_width=True)

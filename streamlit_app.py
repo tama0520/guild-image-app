@@ -9106,6 +9106,36 @@ def _mogu_kabu_f4_rows(store: str, df, diff=None) -> "list[dict]":
                   key=lambda _r: -_jdv(_r["diff"]))
 
 
+def _nami_range_line(item: dict, df=None) -> str:
+    """結果テキストの並び1つ分の台番の行「開始-終了番台(N台)」。差枚・平均・勝率は書かない（全店舗共通）。
+    台番は並びの既存データ（bans）、台数は実在する対象台数（count）をそのまま使う。
+    間の番号が df に無い（欠番）ときは1つの範囲にし、別の台があるとき（2085-2088+2188 の指定など）は「+」でつなぐ。"""
+    _n = item["count"]
+    _bs = sorted({int(_b) for _b in (item.get("bans") or [])})
+    if not _bs:
+        _br = item.get("ban_range", "")
+        return f"{_br}番台({_n}台)" if _br else f"({_n}台)"
+    _have = set() if df is None else {int(_b) for _b in df["台番"].dropna()}
+    _seg = [[_bs[0], _bs[0]]]
+    for _b in _bs[1:]:
+        _gap = range(_seg[-1][1] + 1, _b)
+        if not _gap or (_have and not any(_g in _have for _g in _gap)):
+            _seg[-1][1] = _b
+        else:
+            _seg.append([_b, _b])
+    return "+".join(str(_a) if _a == _z else f"{_a}-{_z}" for _a, _z in _seg) + f"番台({_n}台)"
+
+
+def _nami_name_rows(items, df=None, head: str = "・", name_of=None) -> "list[str]":
+    """並び欄の行：「{head}機種名」の次の行から、その機種の並びを1つ1行で並べる（全店舗共通）。
+    同じ機種名は最初に出た位置へまとめ、並びの順番は元のまま。別々の並びは1つの範囲にまとめない。"""
+    _by: "dict[str, list[str]]" = {}
+    for _it in items or []:
+        _nm = name_of(_it) if name_of else (_it.get("machine") or str(_it.get("title", "")).split("(")[0])
+        _by.setdefault(_nm, []).append(_nami_range_line(_it, df))
+    return [_l for _nm, _rows in _by.items() for _l in [f"{head}{_nm}"] + _rows]
+
+
 def _mogu_kabu_report_text(date, zen_dai_list: list, high_ratio_list: list, nami_list: list,
                            suebangai_data, jug_sue_data, diff_raw, df=None, retsu_list=None,
                            store_name: str = "") -> str:
@@ -9126,7 +9156,8 @@ def _mogu_kabu_report_text(date, zen_dai_list: list, high_ratio_list: list, nami
 
     _zen = _avg_rows((int(_it.get("all_avg_diff", 0)), _it) for _it in zen_dai_list or [])
     _high = _avg_rows((_high_avg_of(_it), _it) for _it in high_ratio_list or [] if _it.get("has_image"))
-    # 並び：1並び1行（nami_list の順のまま）。台番範囲はその並びの既存の ban_range。
+    # 並び：機種名の次の行に台番と台数だけ（全店舗共通の _nami_name_rows）。行頭はこの店舗の「〇」のまま。
+    # 列：1かたまり1行（従来どおり）。台番範囲は既存の ban_range。
     # 平均はその並びの台番（bans）の差枚を、総差枚と同じ diff_raw から int(round(平均)) で出す
     # （通常⑧の nami_list.avg_diff は補正前の差枚なので使わない。⑧📝と同じ値になる）。
     # bans・df が無いときだけ既存の avg_diff。
@@ -9145,8 +9176,8 @@ def _mogu_kabu_report_text(date, zen_dai_list: list, high_ratio_list: list, nami
                          else f"〇{_it.get('title', _m)}　平均{_fmt_diff(_avg)}")
         return _rows
 
-    _nami = _grp_rows(nami_list)
-    # 列：1入力＝1かたまり＝1行（_build_retsu_report_items の戻り値）。並びと同じ書式・同じ平均の出し方
+    _nami = _nami_name_rows(nami_list, df, head="〇")
+    # 列：1入力＝1かたまり＝1行（_build_retsu_report_items の戻り値）。書式と平均は従来どおり
     # （かたまりの全台＝マイナス・±0も含む差枚を diff_raw から平均）。順は台番一覧と同じく最小台番の昇順
     _retsu = _grp_rows(sorted(retsu_list or [], key=lambda _it: min(_it.get("bans") or [0])))
     # 末尾：結果テキストの既存表記（末尾⑤番台・末尾ゾロ目の台／ジャグラーの末尾…）・平均・勝ち台数/対象台数
@@ -9535,10 +9566,7 @@ def _build_kabupa_result_text(date, machine_names: list[str], df, diff_raw,
         _nrows = df[df["台番"].apply(lambda b: int(b) in _nb)]
         if _nrows.empty:
             continue
-        _nd = diff_raw.loc[_nrows.index]
         _ntotal = len(_nrows)
-        _nwin = int((_nd > 0).sum())
-        _navg = int(round(_nd.mean()))
         lines += [
             "",
             f"✅{_nlabel}",
@@ -9546,7 +9574,7 @@ def _build_kabupa_result_text(date, machine_names: list[str], df, diff_raw,
             "🔑",
             "🔑",
             "📈結果速報(21時時点)",
-            f"・{_nlabel}({_nwin}/{_ntotal}台)→平均{fmt_diff(_navg)}",
+            *_nami_name_rows([{"machine": _nlabel, "count": _ntotal, "bans": sorted(_nb)}], df),
         ]
     # 末尾画像・ジャグラー末尾画像を作った場合は末尾ブロックを追加
     for _slabel, _sbans in (sue_blocks or []):
@@ -9789,10 +9817,9 @@ def generate_report_text(
         return "\n\n".join(lines)
 
     def _nami_like_section(items: list[dict], name_head: str = "") -> str:
-        """並び仕掛け／列仕掛け共通の整形。抽出・順序・数値は従来どおり。
+        """列仕掛けの整形（並び仕掛けは _nami_name_rows）。抽出・順序・数値は従来どおり。
         2026-09-11: 行頭の🍡を出さず、台数表記は「(N台)」（「並び」を付けない）。
-        name_head: 機種名行の行頭記号。既定「」＝列仕掛け（従来どおり）。
-          並び仕掛けだけ全店舗共通で「・」を渡す（台番範囲行へは付けない）。"""
+        name_head: 機種名行の行頭記号（台番範囲行へは付けない）。"""
         if not items:
             return "（なし）"
         if any("machine" in item and "ban_range" in item for item in items):
@@ -9817,10 +9844,11 @@ def generate_report_text(
         return "\n".join(lines)
 
     def nami_section() -> str:
-        return _nami_like_section(nami_list, name_head="・")
+        # 並びは機種名の次の行に台番と台数だけ（平均差枚は書かない・全店舗共通）
+        return "\n".join(_nami_name_rows(nami_list, df)) or "（なし）"
 
     def retsu_section() -> str:
-        # ③列画像（列仕掛け）。並び仕掛けと同じ整形で出す。
+        # ③列画像（列仕掛け）。
         # 2026-09-22: 機種名行の行頭「・」も並び仕掛けと統一する（台番範囲行へは付けない）。
         # 平均差枚は列画像に載っている補正済み差枚（呼び出し側で算出）。
         return _nami_like_section(retsu_list or [], name_head="・")
@@ -9937,7 +9965,7 @@ def generate_report_text(
             return [x for x in (retsu_list or []) if x.get("machine") == name]
 
         def _detail_lines(items, prefix: str = ""):
-            """並び／列の詳細行を既存書式のまま作る（記号だけ prefix で付ける）。"""
+            """列の詳細行を既存書式のまま作る（記号だけ prefix で付ける）。並びは nami_detail_lines。"""
             res = []
             for item in items:
                 br = item.get("ban_range", "")
@@ -9947,8 +9975,8 @@ def generate_report_text(
                            else f"{prefix}({n}台)→平均{avg}")
             return res
 
-        def nami_detail_lines(name, prefix: str = ""):
-            return _detail_lines(nami_for(name), prefix)
+        def nami_detail_lines(name):
+            return [_nami_range_line(x, df) for x in nami_for(name)]
 
         def extract_bans_1k(machine_name):
             if df is None or diff_raw is None:
@@ -10067,9 +10095,11 @@ def generate_report_text(
                 N.append(f"📍{pin}")
             if _sb:
                 # 機種と順番は下の従来形式と同じ（全台系→高配分→並び）。同じ機種名は1回だけ
-                N += dict.fromkeys(
-                    f"・{_m}" for _m in [x["name"] for x in zen_dai_list + high_ratio_list]
-                    + [x.get("machine", "") for x in nami_list] if _m in jug_names)
+                # 並びのある機種は、機種名の次の行に台番と台数を出す
+                for _m in dict.fromkeys([x["name"] for x in zen_dai_list + high_ratio_list]
+                                        + [x.get("machine", "") for x in nami_list]):
+                    if _m in jug_names:
+                        N += [f"・{_m}"] + nami_detail_lines(_m)
                 return "\n".join(N).rstrip("\n")
             for z in [x for x in zen_dai_list if x["name"] in jug_names]:
                 N.append(f"・{z['name']}({z['count']}/{z['total']}台)→平均{_fmt_diff(z.get('all_avg_diff', 0))}")
@@ -10077,7 +10107,7 @@ def generate_report_text(
                 N.append(f"・{h['name']}({h['count']}/{h['total']}台)→平均{_fmt_diff(h.get('all_avg_diff', 0))}")
             for m in list(dict.fromkeys(x.get("machine", "") for x in nami_list if x.get("machine", "") in jug_names)):
                 N.append(f"・{m}")
-                N.extend(nami_detail_lines(m, "・"))
+                N.extend(nami_detail_lines(m))
             return "\n".join(N).rstrip("\n")
 
         L = ["📈オススメポスター機種の仕掛け📈"]
@@ -10093,7 +10123,7 @@ def generate_report_text(
             L.append(f"・{GHOUL}({h_ghoul['count']}/{h_ghoul['total']}台)")
             n1k = len(h_ghoul.get("diffs", []))
             L.append(f"・{GHOUL}→{n1k}台が+1,000枚以上")
-        L.extend(nami_detail_lines(GHOUL, "・"))
+        L.extend(nami_detail_lines(GHOUL))
         L.append("")
 
         # ── カバネリ海門決戦 ──（t4＝月間オススメ表②のチェック連動）
@@ -10114,7 +10144,7 @@ def generate_report_text(
                 if _h:
                     L.append(f"・{KABA}({_h['count']}/{_h['total']}台)")
             elif "並び" in pin:
-                L.extend(_detail_lines(nami_for(KABA), "・"))
+                L.extend(nami_detail_lines(KABA))
             elif "列" in pin:
                 L.extend(_detail_lines(retsu_for(KABA), "・"))
         L.append("")
@@ -10131,7 +10161,7 @@ def generate_report_text(
         jug_m_order = list(dict.fromkeys(x.get("machine", "") for x in nami_list if x.get("machine", "") in jug_names))
         for m in jug_m_order:
             L.append(f"・{m}")
-            L.extend(nami_detail_lines(m, "・"))
+            L.extend(nami_detail_lines(m))
         L.append("")
 
         # ── 北斗シリーズ ──
@@ -10242,14 +10272,14 @@ def generate_report_text(
                for it in _hr if _high_avg_of(it) >= _SLV_HALF_MIN_AVG]
         # +400枚未満で外れた高配分機種（画像の分類は変えない）。+2,000枚以上の台は単品欄へ回す
         _half_out = {it["name"] for it in _hr if _high_avg_of(it) < _SLV_HALF_MIN_AVG}
-        # 🏆並び（既存の並びデータ・1グループ1行：機種名(台番範囲番台)→平均）
+        # 🏆並びは「・機種名」の次の行に台番と台数だけ（全店舗共通の _nami_name_rows）
         def _grp_lines(items) -> list[str]:
-            # 並び・列：1グループ1行（機種名(台番範囲番台)→平均）。機種名/範囲がない旧データはタイトル
+            # 列：1グループ1行（機種名(台番範囲番台)→平均）。機種名/範囲がない旧データはタイトル
             return [(f"{it['machine']}({it['ban_range']}番台)→平均{_fmt_diff(it['avg_diff'])}"
                      if it.get("machine") and it.get("ban_range")
                      else f"{it['title']}→平均{_fmt_diff(it['avg_diff'])}")
                     for it in (items or [])]
-        _nl = _grp_lines(nami_list)
+        _nl = _nami_name_rows(nami_list, df)
         _L += ["", "🏆全台系", "\n".join(_zl) if _zl else "（なし）",
                "", "🏆ハーフ系", "\n".join(_hl) if _hl else "（なし）", ""]
         # 🏆並びはデータがあるときだけ出す（無い日は見出しごと出さない・2026-11-18）
@@ -10326,7 +10356,7 @@ def generate_report_text(
 
     def _simple_report_text(poster: str = "") -> str:
         """簡略版（店舗別設定 result_text_format="simple"）。対象・並び順・掲載条件は従来の各セクションのまま、
-        機種名（その他の優秀台は【台番】機種名）だけにする。店舗全体の集計は出さない。冒頭（日付・店名・コメント）は
+        機種名（並びは台番と台数も・その他の優秀台は【台番】機種名）だけにする。店舗全体の集計は出さない。冒頭（日付・店名・コメント）は
         呼び出し側の従来の行をそのまま使う。
         poster：「その他の優秀台」の直前へ入れるポスター欄（渋谷新館固有の簡略版だけが渡す）。"""
         def _heads(sec: str) -> str:
@@ -10334,21 +10364,23 @@ def generate_report_text(
             return "\n".join(re.sub(r"\(\d+/\d+台\)(→平均.*)?$", "", _b.split("\n")[0])
                              for _b in sec.split("\n\n"))
 
+        def _grp_name(_it) -> str:
+            # 並び・列の機種名（複数機種は全機種を台番順に「+」でつなぐ）
+            _nm = []
+            if df is not None and _it.get("bans"):
+                _nm = [str(_m) for _m in dict.fromkeys(
+                    df[df["台番"].isin(_it["bans"])].sort_values("台番")["機種名"])]
+            return "+".join(_nm) or _it.get("machine") or _it["title"].split("(")[0]
+
         def _groups(items) -> str:
-            # 並び・列：1グループ1行（複数機種は全機種を台番順に「+」でつなぐ）。同じ機種名の行は1回だけ
-            _ls = []
-            for _it in (items or []):
-                _nm = []
-                if df is not None and _it.get("bans"):
-                    _nm = [str(_m) for _m in dict.fromkeys(
-                        df[df["台番"].isin(_it["bans"])].sort_values("台番")["機種名"])]
-                _ls.append("・" + ("+".join(_nm) or _it.get("machine") or _it["title"].split("(")[0]))
-            return "\n".join(dict.fromkeys(_ls)) or "（なし）"
+            # 列：1グループ1行（機種名だけ）。同じ機種名の行は1回だけ
+            return "\n".join(dict.fromkeys("・" + _grp_name(_it) for _it in (items or []))) or "（なし）"
 
         _e2 = STORE_EMOJI_CONFIG.get(store_name, ("💫", "👑"))[1]
         _secs = [(f"{_e2}優秀機種" if _espa_txt else f"{_e2}全台系濃厚機種", _heads(zen_dai_section())),
                  (f"{_e2}高配分機種", _heads(high_ratio_section())),
-                 (f"{_e2}並び仕掛け", _groups(nami_list))]
+                 (f"{_e2}並び仕掛け",
+                  "\n".join(_nami_name_rows(nami_list, df, name_of=_grp_name)) or "（なし）")]
         if retsu_list:
             _secs.append((f"{_e2}列仕掛け", _groups(retsu_list)))
         # 末尾：見出し（通常／ジャグラー）と「・末尾N番台(N/M台)→平均…」の行だけを使う（台ごとの行は出さない）

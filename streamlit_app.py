@@ -21690,21 +21690,22 @@ def show_auto_page(with_slump: bool = False) -> None:
                 ),
             )
 
-    # ── ②③ ゲーム数基準（モグ玄・新宿歌舞伎町の結果ポスト用だけ・記事用と同じ _art_g5_filter_inputs）──
-    # 平均が基準未満の②機種・③範囲を、ここから下で使うリストから外す（入力欄・保存値はそのまま）。
+    # ── ②全台系のゲーム数基準（モグ玄・新宿歌舞伎町の結果ポスト用だけ・記事用と同じ _art_g5_filter_inputs）──
+    # 平均が基準未満の②全台系の機種を、ここから下で使うリストから外す（入力欄・保存値はそのまま）。
+    # ②高配分と③並びは平均ゲーム数で外さない（記入したものをそのまま使う）。
     # 🔍・📝・🔄・⑧・⑧📝・結果テキストは、すべてこのリストを使う。
     _mk_g5_rule = ({"min": _mk_g5, "son": sonota_extra_auto, "jug": jug_extra_auto, "off": set()} if _mk_g5 else None)
     _mk_g5_son = (sonota_extra_auto, _mk_g5) if _mk_g5 and sonota_extra_auto != "なし" else None   # 📝の単品の抽出用
     if _mk_g5 and uploaded is not None:
-        kojin_zentai_machines, kojin_yushu_machines, narabi_ranges, _mk_g5_off = _art_g5_filter_inputs(
-            _art_g5_games_df(uploaded.name, uploaded.getvalue(),
-                             os.path.getmtime(NAME_MAP_PATH) if os.path.exists(NAME_MAP_PATH) else 0.0),
-            _mk_g5, kojin_zentai_machines, kojin_yushu_machines, narabi_ranges if narabi_ok else [])
-        narabi_ok = narabi_ok and bool(narabi_ranges)
+        _mk_g5_df = _art_g5_games_df(uploaded.name, uploaded.getvalue(),
+                                     os.path.getmtime(NAME_MAP_PATH) if os.path.exists(NAME_MAP_PATH) else 0.0)
+        kojin_zentai_machines, _, _, _mk_g5_off = _art_g5_filter_inputs(_mk_g5_df, _mk_g5, kojin_zentai_machines, [], [])
         _kz_eff = kojin_zentai_machines
-        _mk_g5_rule["off"] = _mk_g5_off["machines"]
+        # 同じ機種を高配分にも記入していれば、高配分として扱う（外した機種にしない）
+        _mk_g5_rule["off"] = _mk_g5_off["machines"] - {
+            _resolve_kojin_name(_mk_g5_df, _m.strip())[0] for _m in kojin_yushu_machines if (_m or "").strip()}
         if _mk_g5_off["text"]:
-            st.info(f"平均{_mk_g5:,}G未満のため②③の対象から外します（台は⑥の条件で判定します）："
+            st.info(f"平均{_mk_g5:,}G未満のため②全台系の対象から外します（台は⑥の条件で判定します）："
                     + "、".join(_mk_g5_off["text"]))
 
     # ── ⑦ プレビュー ────────────────────────────────────────────────

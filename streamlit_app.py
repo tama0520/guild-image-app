@@ -1010,6 +1010,7 @@ def _art_g5_games_df(file_name: str, data: bytes, map_mtime: float):
 
 def _art_g5_filter_inputs(df, games_min: int, zentai: list, yushu: list, ranges: list):
     """②の入力機種と③の台番範囲から、平均ゲーム数が基準未満のものを外す（入力値・保存値は変えない）。
+    現在はどのページも②全台系だけに使う（②高配分・③は平均ゲーム数で外さないので空で渡す）。
     ②は _resolve_kojin_name の対象台（・2F／・3F はその階）、③は範囲ごとに実在する台の平均。
     戻り値: (全台, 優秀台, 範囲, 外した内容)。枠の位置は保ち、外した枠は空文字にする。
     外した内容 = {"text": 表示文, "machines": 外した機種の元の機種名（自動判定で②へ戻さない）, "ranges": 外した範囲}"""
@@ -1037,6 +1038,26 @@ def _art_g5_filter_inputs(df, games_min: int, zentai: list, yushu: list, ranges:
     return _z, _y, _r, _off
 
 
+def _art_g5_yushu(df, yushu: list) -> "tuple[list[str], list[str]]":
+    """②高配分（優秀台）の記入機種を重複なしにする。戻り値: (使う機種名, この日のデータに無い機種名)。
+    同じ機種の2回記入と、「機種名」も記入してある「機種名・2F／・3F」は1つにまとめる（同じ台を二重に載せない）。"""
+    _in = list(dict.fromkeys(_m.strip() for _m in yushu if (_m or "").strip()))
+    _miss = [_m for _m in _in if _resolve_kojin_name(df, _m)[1].empty]
+    return [_m for _m in _in if not (_m.endswith(("・2F", "・3F")) and _m[:-3] in _in)], _miss
+
+
+def _art_kb_son_key(store: str) -> str:
+    """⑥「台番テキスト」の保存キー（貼り付けた原文のまま、article_page_inputs.json に日付単位で保存）。"""
+    return f"art_kb_son_text_{store}"
+
+
+def _art_g5_text_rows(text: str, df, posted) -> "pd.DataFrame":
+    """⑥「台番テキスト」で単品ピックアップへ載せる台（台番順）。posted＝ほかの画像へ実際に載せた台番（重ねて載せない）。"""
+    _on = {int(_b) for _b in posted}
+    _bs = [_b for _b in _ban_text_bans(text, df) if _b not in _on]
+    return df[df["台番"].isin(_bs)].sort_values("台番").reset_index(drop=True)
+
+
 def _dir_image_stamps(dir_path: str) -> "dict[str, tuple[int, int]]":
     """dir_path 直下の画像の {ファイル名: (更新時刻ns, サイズ)}（無いフォルダは空）。"""
     if not os.path.isdir(dir_path):
@@ -1046,10 +1067,10 @@ def _dir_image_stamps(dir_path: str) -> "dict[str, tuple[int, int]]":
 
 
 def _art_g5_targets(store: str, df, zentai: list, yushu: list, ranges: list, off: dict,
-                    blocks: list, son_auto: str, jug_auto: str, manual: bool) -> "set[str]":
+                    blocks: list) -> "set[str]":
     """今回の生成対象の画像名（アプリが付ける名前と完全一致のものだけ）。記入した②③④⑤と⑥。
     対象なのに今回作られなかった画像＝今回の条件に合わなくなった画像、の判定に使う。
-    manual（📝）の⑥は条件を選んだときだけ対象。通常の生成では「なし」でも対象（作らない＝古い画像は使わない）。
+    ⑥の2枚は「なし」・0台でも対象（作らなかったときに、フォルダに残る古い⑥画像を使わない）。
     zentai / yushu / ranges は基準で外す前の入力値。"""
     _t = {f"{_make_safe_fn(_m.strip())}.jpg" for _m in zentai if (_m or "").strip()}
     _t |= {f"{_make_safe_fn(_m.strip())}（優秀台）.jpg" for _m in yushu if (_m or "").strip()}
@@ -1063,11 +1084,7 @@ def _art_g5_targets(store: str, df, zentai: list, yushu: list, ranges: list, off
             _b = (f"ジャグラーの{_b}番台" if _isj else f"{_b}の台" if _tl == "ゾロ目" else f"{_b}番台")
             _t |= {f"{_make_safe_fn(_b)}{_s}.jpg" for _s in ("", "のプラス台", "の優秀台")}
     _t |= {_art_osusume_fn(_n) for _n, _b in enumerate(blocks) if any((_m or "").strip() for _m in _b["machines"])}
-    if son_auto != "なし" or not manual:
-        _t.add("その他の優秀台ピックアップ.jpg")
-    if jug_auto != "なし" or not manual:
-        _t.add(_ART_JUG_FN)
-    return _t
+    return _t | {"その他の優秀台ピックアップ.jpg", _ART_JUG_FN}
 
 
 def _slump_image_off(store: str) -> bool:
@@ -10069,7 +10086,9 @@ def generate_report_text(
     # 稲毛以外の全店舗: 高配分の(1/2台)機種を降格し、+2,000枚以上の台をその他の優秀台へ回す
     # （全台系濃厚の(1/2台)機種は降格しない・稲毛は高配分の(1/2台)機種も残す）
     _zen_dai_names = {item["name"] for item in zen_dai_list}
-    _demoted_names: set[str] = _demoted_high_names(store_name, high_ratio_list)
+    # 新宿歌舞伎町の記事用（excellent_posted を渡すページ）は、記入した高配分（has_image なし）を降格しない
+    _demoted_names: set[str] = _demoted_high_names(
+        store_name, [_h for _h in high_ratio_list or [] if excellent_posted is None or "has_image" in _h])
     # ⑤カテゴリへ表示を移した機種を下部セクションから隠すだけの集合。
     # リスト本体・high_ratio_names・excellent_section の判定には使わない。
     _hide_sum: set = set(hide_summary_names or set())
@@ -12113,13 +12132,11 @@ def _jug_auto_mem_resolve(store: str, field: str, date_val, opts=None) -> str:
 
 
 def _art_g5_thr_value(store: str, field, date_val) -> str:
-    """⑥（ゲーム数基準の店舗）の現在値。解決順は従来と同じ（記憶値 → 日付の値 → 初期値）で、旧設定は新モードへ読み替える。"""
-    _all = _ART_G5_OPTS + list(_ART_G5_THR_FROM_OLD)
-    if field:
-        _v = _jug_auto_mem_resolve(store, field, date_val, opts=_all)
-    else:
-        _v = date_val if date_val in _all else "なし"
-    return _ART_G5_THR_FROM_OLD.get(_v, _v)
+    """⑥（記事用・ゲーム数基準の店舗）の現在値＝「なし」か「5,000G以上の台」。解決順は従来と同じ（記憶値 → 日付の値）で、
+    旧設定（平均5,000G以上・差枚の条件つき）は「5,000G以上の台」へ読み替える。未設定は「なし」。"""
+    _old = {**_MK_G5_THR_FROM_OLD, **{_k: _MK_G5_ON for _k in _ART_G5_THR}, "なし": "なし", _MK_G5_ON: _MK_G5_ON}
+    _mem = (_load_art_shared_inputs().get(store) or {}).get(field)
+    return next((_old[_v] for _v in (_mem, date_val) if _v in _old), "なし")
 
 
 def _mk_g5_thr_value(store: str, field, date_val) -> str:
@@ -14357,7 +14374,8 @@ def _art_kb_osusume_ui(store: str, cands, saved: dict) -> None:
             _ck_opts = _ART_KB_OSU_CK_OPTS
             if _art_g5_store(store):
                 _cur = st.session_state[_fk] = _art_osu_f_value(store, _cur)
-                _ck_opts = tuple((_m, _m) for _m in _ART_G5_MODES)
+                # 表示名だけ「5,000G以上の台」（保存値・抽出は従来の「平均5,000G以上」のまま）
+                _ck_opts = tuple((_m.replace(_ART_G5_AVG, _MK_G5_ON), _m) for _m in _ART_G5_MODES)
             for _lab, _o in _ck_opts:
                 st.session_state[f"{_fk}__ck_{_o}"] = (_cur == _o)
                 st.checkbox(_lab, key=f"{_fk}__ck_{_o}",
@@ -16107,7 +16125,7 @@ def _article_input_keys(store: str) -> list[str]:
     # ②優秀台の13〜48枠目と⑥バラエティの台番テキスト（_ART_KB_UI_STORES だけ・日付単位）
     if store in _ART_KB_UI_STORES:
         keys += [f"art_kojin_y_{i}_{store}" for i in range(12, _ART_KB_KY_MAX)]
-        keys += [_art_kb_variety_key(store)]
+        keys += [_art_kb_variety_key(store), _art_kb_son_key(store)]
     keys += [
         f"art_kojin_narabi_range_{store}", f"art_kojin_narabi_title_{store}",
         f"art_kojin_narabi2_range_{store}", f"art_kojin_narabi2_title_{store}",
@@ -28670,7 +28688,7 @@ def show_auto_article_page() -> None:
                  if st.session_state.get(f"art_jug_extra_auto_{store}") in _MOGU_JUG_AUTO_OPTS
                  else "なし"))
             st.session_state[f"art_jug_extra_auto_{store}"] = st.session_state[_ajg_key]
-            if _art_g5_store(store):   # ゲーム数基準の3モードで解決し直す
+            if _art_g5_store(store):   # ゲーム数基準の「なし／5,000G以上の台」で解決し直す
                 st.session_state[_ase_key] = _art_g5_thr_value(store, _ase_mem, _ase_date)
                 st.session_state[_ajg_key] = _art_g5_thr_value(store, _ajg_mem, _ajg_date)
                 st.session_state[f"art_sonota_extra_auto_{store}"] = st.session_state[_ase_key]
@@ -28765,6 +28783,9 @@ def show_auto_article_page() -> None:
         art_sonota_extra_text  = st.session_state.get(f"art_sonota_extra_text_{store}", "")
         art_sonota_extra_auto  = st.session_state.get(f"art_sonota_extra_auto_{store}", "なし")
         art_jug_extra_auto     = st.session_state.get(f"art_jug_extra_auto_{store}", "なし")
+        if _art_kb and _art_g5_store(store):   # 画面のモード名 → 抽出関数へ渡す内部名
+            art_sonota_extra_auto = _mk_g5_internal(art_sonota_extra_auto)
+            art_jug_extra_auto = _mk_g5_internal(art_jug_extra_auto)
         if art_jug_extra_auto not in (_ART_G5_OPTS if _art_kb and _art_g5_store(store)
                                       else _MOGU_JUG_AUTO_OPTS if _art_kb else _JUG_AUTO_OPTS):
             art_jug_extra_auto = "なし"
@@ -29021,19 +29042,25 @@ def show_auto_article_page() -> None:
     # ★「その他の優秀台」は独立見出しを表示しない。
     #   その他の優秀台ピックアップ.jpg は run_step3_other() が自動生成する
     #   （設定UI・ON/OFFなし。該当0台なら画像なし）。
+    _g5_text = ""   # ⑥「台番テキスト」（ゲーム数基準の店舗だけ。入力があれば⑥はこの台だけ）
     if _art_v2 and _art_kb_ui(store):
         # ⑥「その他」（モグ玄・新宿歌舞伎町のスランプ付きの⑥と同じ構成）。
         # 単品ピックアップ・ジャグラーの優秀台の閾値（1つだけON・全部OFF＝なし）と、
         # バラエティの優秀台の台番テキスト（全台モード・空欄なら生成しない）。
         # 差枚数ランキングはこの店舗では従来から生成しない（_ART_RANK_OFF_STORES）。保存値は消さない。
         st.markdown(f"### {_sec_num()} その他")
+        if _art_g5_store(store):
+            _g5_text = _art_txt("台番テキスト（台番を含むテキストをそのまま貼り付け）",
+                                _art_kb_son_key(store), area=True, height=120) or ""
+            _g5_text = _g5_text if _g5_text.strip() else ""   # 空白・改行だけは空欄と同じ
+            _g5_text_note = st.empty()
         _art_kb_thr_row("単品ピックアップ", f"art_sonota_extra_auto_mem_{store}",
                         f"art_sonota_extra_auto_{store}",
-                        (_ART_G5_OPTS if _art_g5_store(store) else _SONOTA_AUTO_OPTS),
+                        (_MK_G5_OPTS if _art_g5_store(store) else _SONOTA_AUTO_OPTS),
                         _sonota_auto_mem_field(store), "その他の優秀台 抽出閾値", store)
         _art_kb_thr_row("ジャグラーの優秀台", f"art_jug_extra_auto_mem_{store}",
                         f"art_jug_extra_auto_{store}",
-                        (_ART_G5_OPTS if _art_g5_store(store) else _MOGU_JUG_AUTO_OPTS),
+                        (_MK_G5_OPTS if _art_g5_store(store) else _MOGU_JUG_AUTO_OPTS),
                         _jug_auto_mem_field(store), "ジャグラー抽出条件", store)
         st.markdown("**バラエティの優秀台**")
         art_variety_ranges_text = _art_txt("台番テキスト（台番を含むテキストをそのまま貼り付け）",
@@ -29112,25 +29139,45 @@ def show_auto_article_page() -> None:
                     st.image(_sz_res["png"], use_container_width=True)
         # 島図を出さない店舗では島図UIを一切描かない（「今後実装予定」も出さない）。
 
-    # ── ②③ ゲーム数基準（対象店舗だけ）──────────────────────────────
-    # 平均が基準未満の②機種・③範囲を、ここから下で使うリストから外す（入力欄・保存値はそのまま）。
+    # ── ② ゲーム数基準（対象店舗だけ）───────────────────────────────
+    # 平均が基準未満の②全台系の機種を、ここから下で使うリストから外す（入力欄・保存値はそのまま）。
+    # ②高配分（優秀台）と③並びは平均ゲーム数で外さない（記入したものをそのまま使う）。
     # プレビュー・🔄・最終実行・📝・結果テキスト・WordPress用データは、すべてこのリストを使う。
     _g5_min = _art_g5_min(store)
+    _g5_text = _g5_text if _g5_min else ""
+    if _g5_text:   # 台番テキストが最優先：⑥の自動抽出は行わない（チェックの保存値は変えない）
+        art_sonota_extra_auto = art_jug_extra_auto = "なし"
     _g5_rule = ({"min": _g5_min, "son": art_sonota_extra_auto, "jug": art_jug_extra_auto, "off": set()}
                 if _g5_min else None)
     _g5_son = ((art_sonota_extra_auto, _g5_min)
                if _g5_min and art_sonota_extra_auto != "なし" else None)   # 📝のその他の抽出用
     if _g5_min and uploaded is not None:
         _g5_in = (kojin_zentai_machines, kojin_yushu_machines, narabi_ranges if narabi_ok else [])   # 外す前の入力
-        kojin_zentai_machines, kojin_yushu_machines, narabi_ranges, _g5_off = _art_g5_filter_inputs(
-            _art_g5_games_df(uploaded.name, uploaded.getvalue(),
-                             os.path.getmtime(NAME_MAP_PATH) if os.path.exists(NAME_MAP_PATH) else 0.0),
-            _g5_min, kojin_zentai_machines, kojin_yushu_machines, narabi_ranges)
-        narabi_ok = narabi_ok and bool(narabi_ranges)
-        _g5_rule["off"] = _g5_off["machines"]
+        _g5_df = _art_g5_games_df(uploaded.name, uploaded.getvalue(),
+                                  os.path.getmtime(NAME_MAP_PATH) if os.path.exists(NAME_MAP_PATH) else 0.0)
+        kojin_zentai_machines, _, _, _g5_off = _art_g5_filter_inputs(_g5_df, _g5_min, kojin_zentai_machines, [], [])
+        kojin_yushu_machines, _g5_miss = _art_g5_yushu(_g5_df, kojin_yushu_machines)
+        # 高配分にも記入してある機種は、高配分として扱う（外した機種にしない）
+        _g5_rule["off"] = _g5_off["machines"] - {_resolve_kojin_name(_g5_df, _m)[0] for _m in kojin_yushu_machines}
+        if _g5_miss and kojin_enabled:
+            st.warning("⚠️ ②高配分（優秀台）の機種名が、この日のデータに見つかりません（画像と文章に載りません）："
+                       + "、".join(_g5_miss))
+        if _g5_text and not _ban_text_bans(_g5_text, _g5_df):
+            _g5_text_note.warning("⚠️ 台番テキストから、この日のデータにある台番を抽出できませんでした（⑥その他は0台になります）")
         if _g5_off["text"]:
-            st.info(f"平均{_g5_min:,}G未満のため画像を作りません（台は⑥の条件で判定します）："
+            st.info(f"平均{_g5_min:,}G未満のため②全台系の対象から外します（台は⑥の条件で判定します）："
                     + "、".join(_g5_off["text"]))
+
+    # ②高配分に記入した機種（ゲーム数基準の店舗だけ）。自動全台系の画像を重ねて作らない
+    _g5_ky = ({_x for _m in kojin_yushu_machines if (_m or "").strip()
+               for _x in (_m.strip(), re.sub(r"・[23]F$", "", _m.strip()))}
+              if _g5_min and kojin_enabled else set())
+    # 「機種名・2F／・3F」は機種名では外れないので、②の画像に載せる台番をジャグラー統合・その他から外す
+    _g5_ky_bans: "set[int]" = set()
+    if _g5_min and kojin_enabled and uploaded is not None:
+        for _m in kojin_zentai_machines + kojin_yushu_machines:
+            if (_m or "").strip().endswith(("・2F", "・3F")):
+                _g5_ky_bans |= {int(_b) for _b in _resolve_kojin_name(_g5_df, _m.strip())[1]["台番"]}
 
     # ── ⑤ プレビュー ────────────────────────────────────────────────
     # 記事構成で採番する店舗では、プレビュー・実行は記事の内容ではないので番号外。
@@ -29241,10 +29288,10 @@ def show_auto_article_page() -> None:
                             # ⑤最優先の店舗では⑤入力機種も自動全台系を作らない（⑤へ載せる）
                             kojin_zentai_machines=(({m.strip() for m in kojin_zentai_machines if m.strip()}
                                                     if kojin_enabled else set())
-                                                   | _art_osu_prio),
+                                                   | _art_osu_prio | _g5_ky),
                             # ③列仕掛けの掲載台はジャグラー統合・その他の優秀台へ重複掲載しない
                             # （案E1: 列画像・列専用ban_map は独立のまま。narabi_bans へは混ぜない）
-                            retsu_bans=(ranges_to_bans(retsu_ranges) if retsu_ok else set()),
+                            retsu_bans=(ranges_to_bans(retsu_ranges) if retsu_ok else set()) | _g5_ky_bans,
                             # ⑤オススメ機種の優秀台へ載る台は「その他の優秀台」へ入れない
                             # （渋谷新館の記事用のみ。他店舗は art_osusume_machines が空）
                             osusume_machines={m.strip() for m in art_osusume_machines if m.strip()},
@@ -29346,7 +29393,8 @@ def show_auto_article_page() -> None:
                                     if _kga.empty: continue
                                     _kda = _apdi.loc[_kga.index]
                                     # 正式な候補台を抽出（抽出条件は変更しない）
-                                    _kgp = _kojin_yushu_filter(_km_base, _kga, _kda, get_store_config(store)).reset_index(drop=True)
+                                    _kgp = _kojin_yushu_filter(_km_base, _kga, _kda, get_store_config(store),
+                                                               all_units=bool(_g5_min)).reset_index(drop=True)
                                     _ky_add_a = _art_high_add_on(store)
                                     if _kgp.empty and not _ky_add_a: continue
                                     # 🎯掲載台を選ぶ（②個別・優秀台）: 抽出後・画像生成前に台番単位で除外
@@ -29526,6 +29574,7 @@ def show_auto_article_page() -> None:
                             # ⑤ その他の優秀台ピックアップ
                             # 台番テキスト貼付 or 自動抽出（📝記入部分のみモード）があれば
                             # パイプライン版を置き換える。なければパイプライン版を使用。
+                            _art_son_pos = len(_art_pil)   # 台番テキストの画像を後から入れる位置
                             _art_son_added = False
                             _art_son_fn = f"{_make_safe_fn(art_sonota_extra_title.strip() or 'その他の優秀台ピックアップ')}.jpg"
                             _art_son_bans: list[int] = []
@@ -29551,6 +29600,9 @@ def show_auto_article_page() -> None:
                                     if _art_manual and store in _ART_MANUAL_SUE_EXC_STORES:
                                         for _sb_a in _art_sue_ban.values():
                                             _son_exc_a |= {int(b) for b in (_sb_a or [])}
+                                    if _g5_min:   # ②の画像に載せた台（階別の記入も含む）
+                                        for _kb_a in [*_art_kz_bans.values(), *_art_ky_bans.values()]:
+                                            _son_exc_a |= {int(b) for b in _kb_a}
                                     _se_auto_a = _manual_sonota_auto_extract(
                                         _apdf, _apdi, _SONOTA_AUTO_THR.get(art_sonota_extra_auto), _exc_mac_a, _son_exc_a,
                                         exc_series=_jug_sonota_exc_series(store), g5=_g5_son)
@@ -29753,6 +29805,21 @@ def show_auto_article_page() -> None:
                         for _fn_pk_pv, _bns_pk_pv in _art_pick_bans.items():
                             if _bns_pk_pv:
                                 _pv_bm_sl[_fn_pk_pv] = _bns_pk_pv
+                        # ⑥「台番テキスト」：ほかの画像がそろってから、どの画像にも載っていない台だけで作る
+                        if _g5_text and _pv_pr_df is not None:
+                            _tx_df = _art_g5_text_rows(_g5_text, _pv_pr_df, {
+                                _b for _f, _ in _art_pil for _b in _pv_bm_sl.get(_f) or []})
+                            if not _tx_df.empty:
+                                _art_pil.insert(_art_son_pos, (_art_son_fn, _build_machine_img(
+                                    _tx_df, "その他の優秀台ピックアップ", None, no_bar=_art_sonota_no_bar(store),
+                                    hq_scale=_art_hq_scale_for(_art_son_fn, store, len(_tx_df)))))
+                                _art_son_added = True
+                                _art_son_bans = [int(b) for b in _tx_df["台番"]]
+                                _pv_bm_sl[_art_son_fn] = _art_son_bans
+                                _tx_di = _pv_pr_di[_pv_pr_df["台番"].isin(_art_son_bans)]
+                                _art_cmt_son_manual = [
+                                    {"name": str(_pv_pr_df.at[_i, "機種名"]), "ban": int(_pv_pr_df.at[_i, "台番"]), "diff": int(_d)}
+                                    for _i, _d in _tx_di.items()]
                         try:
                             _pv_rt_cached = st.session_state.get(f"_art_tb_rt_items_{store}")
                             _pv_rt_date   = st.session_state.get(f"_art_tb_rt_items_date_{store}", "")
@@ -29954,6 +30021,7 @@ def show_auto_article_page() -> None:
                     st.session_state[f"art_sue_stat_{store}"] = _art_sue_stat
                     st.session_state[_art_aprev_unit_key]     = _art_unit_src
                     st.session_state[f"_art_prev_manual_{store}"] = bool(_art_manual)
+                    st.session_state[f"_art_prev_g5_text_{store}"] = _g5_text
                     # 📝記事コメントの facts 用ソース（渋谷新館のみ・session_state だけ）。
                     # ★pipeline の結果から**そのまま**取るので、コメントの数値が
                     #   結果テキスト・全台データ画像とズレる余地がない。
@@ -29989,7 +30057,7 @@ def show_auto_article_page() -> None:
                                                if store in _ART_NARABI_CALC_D_STORES
                                                else _art_pr.get("nami_list", []))],
                             "retsu": [list(_b or []) for _b in _art_col_map.values()],
-                            "sonota": (list(_art_cmt_son_manual) if _art_manual else
+                            "sonota": (list(_art_cmt_son_manual) if _art_manual or _g5_text else
                                        [{"name": e.get("name"), "ban": e.get("ban"),
                                          "diff": e.get("diff")}
                                         for e in (_art_pr.get("sonota_excellent_list") or [])]),
@@ -30225,6 +30293,23 @@ def show_auto_article_page() -> None:
                         def _bans_from_df(df: "pd.DataFrame") -> list[int]:
                             return [int(str(b).split(".")[0]) for b in df["台番"].dropna()
                                     if str(b).split(".")[0].lstrip("-").isdigit()]
+                        if _g5_min and st.session_state.get(f"_art_prev_g5_text_{store}", "") != _g5_text:
+                            # プレビューのあとで台番テキストを変えた：最終実行と同じ内容になるよう、プレビューから作り直す
+                            st.session_state[f"_unit_regen_art_{store}"] = True
+                            st.rerun()
+                        if _g5_text:
+                            # ⑥「台番テキスト」：ONの画像に載っていない台だけで作り直す（末尾番号・🎯・自動抽出の土台は使わない）
+                            _apex, _ajdfs = [], []
+                            _a_sue_bans_upd, _a_son_ex_upd = set(), set()
+                            _tx_u = _art_g5_text_rows(_g5_text, _apdf2, _art_on_img_bans(
+                                store, _art_auto_previews, st.session_state.get(f"art_preview_bm_{store}") or {}))
+                            _audfs = [] if _tx_u.empty else [_tx_u]
+                            _audis = [_apdi2[_apdf2["台番"] == _b] for _b in _tx_u["台番"]]
+                            _audis = [pd.concat(_audis, ignore_index=True)] if _audis else []
+                            if _tx_u.empty and any(_p[0] == "その他の優秀台ピックアップ.jpg" for _p in _anp):
+                                _anp = [_p for _p in _anp if _p[0] != "その他の優秀台ピックアップ.jpg"]
+                                _upd_bm["その他の優秀台ピックアップ.jpg"] = []
+                                _aup = True
                         if _audfs and store in _ART_SON_ON_EXC_STORES:
                             _a_on_b = _art_on_img_bans(
                                 store, _art_auto_previews,
@@ -30238,6 +30323,7 @@ def show_auto_article_page() -> None:
                         # 📝は pipeline 版のその他が無いので、⑦📝で実際に載せたその他の台を土台にする
                         _a_son_base = (st.session_state.get(f"art_preview_son_base_{store}")
                                        if (store in _ART_SON_ON_EXC_STORES
+                                           and not _g5_text
                                            and st.session_state.get(f"_art_prev_manual_{store}", False)
                                            and art_sonota_extra_title.strip() in ("", "その他の優秀台ピックアップ"))
                                        else None)
@@ -30831,10 +30917,10 @@ def show_auto_article_page() -> None:
                 # ⑤最優先の店舗では⑤入力機種も自動全台系を作らない（⑤へ載せる）
                 kojin_zentai_machines=(({m.strip() for m in kojin_zentai_machines if m.strip()}
                                         if kojin_enabled else set())
-                                       | _art_osu_prio_e),
+                                       | _art_osu_prio_e | _g5_ky),
                 # ③列仕掛けの掲載台はジャグラー統合・その他の優秀台へ重複掲載しない
                 # （案E1: 列画像・列専用ban_map は独立のまま。narabi_bans へは混ぜない）
-                retsu_bans=(ranges_to_bans(retsu_ranges) if retsu_ok else set()),
+                retsu_bans=(ranges_to_bans(retsu_ranges) if retsu_ok else set()) | _g5_ky_bans,
                 # ⑤オススメ機種の優秀台へ載る台は「その他の優秀台」へ入れない
                 # （渋谷新館の記事用のみ。他店舗は art_osusume_machines が空）
                 osusume_machines={m.strip() for m in art_osusume_machines if m.strip()},
@@ -30971,7 +31057,8 @@ def show_auto_article_page() -> None:
                             _log(f"  個別(優秀台)「{_km}」: 該当台なし")
                             continue
                         _kdr_all  = diff_k.loc[_kgrp_all.index]
-                        _kgrp_p   = _kojin_yushu_filter(_km_base_y, _kgrp_all, _kdr_all, get_store_config(store))
+                        _kgrp_p   = _kojin_yushu_filter(_km_base_y, _kgrp_all, _kdr_all, get_store_config(store),
+                                                        all_units=bool(_g5_min))
                         _ky_add_ae = _art_high_add_on(store)
                         if _kgrp_p.empty and _ky_add_ae:
                             # 既定掲載0台: 🎯で追加された台が無ければ従来どおり（結果テキストにも載せない）
@@ -31260,6 +31347,9 @@ def show_auto_article_page() -> None:
                     if store in _ART_MANUAL_SUE_EXC_STORES:
                         for _sb_m in _art_sue_ban_e.values():
                             _son_exc_m |= {int(b) for b in (_sb_m or [])}
+                    if _g5_min:   # ②の画像に載せた台（⑦と同じ）
+                        for _kb_m in [*_art_kz_bans_e.values(), *_art_ky_bans_e.values()]:
+                            _son_exc_m |= {int(b) for b in _kb_m}
                     # ④ ジャグラーシリーズ優秀台（⑦と同じ _manual_juggler_auto_extract）
                     if art_jug_extra_auto != "なし":
                         _jg_exc_m: set[int] = set(_exc_ban_m)
@@ -31731,6 +31821,26 @@ def show_auto_article_page() -> None:
                 for _fn_pk_sl, _bns_pk_sl in _art_pick_bans_e.items():
                     if _bns_pk_sl and os.path.exists(os.path.join(output_dir, _fn_pk_sl)):
                         _art_bm_sl[_fn_pk_sl] = _bns_pk_sl
+                # ⑥「台番テキスト」：今回の画像（⑦でOFFにしたものは削除済み）に載っていない台だけで作る
+                if _g5_text and _art_df_sl is not None:
+                    _tx_fn = "その他の優秀台ピックアップ.jpg"
+                    _tx_prev = st.session_state.get(f"art_preview_imgs_{store}") or []
+                    _tx_e = _art_g5_text_rows(_g5_text, _art_df_sl, {
+                        _b for _f, _bs in _art_bm_sl.items()
+                        if any(os.path.exists(os.path.join(output_dir, _n)) for _n in (_f, _f.replace(":", "：")))
+                        for _b in _bs or []})
+                    if any(_p[0] == _tx_fn and not st.session_state.get(_art_ck_key(store, _tx_prev, _i), True)
+                           for _i, _p in enumerate(_tx_prev)):
+                        _log(f"  🗑️ スキップ: {_tx_fn}")
+                    elif not _tx_e.empty:
+                        _tx_hq = _art_hq_scale_for(_tx_fn, store, len(_tx_e))
+                        _tx_out = os.path.join(output_dir, _tx_fn)
+                        _save_jpeg(_build_machine_img(_tx_e, "その他の優秀台ピックアップ", None,
+                                                      no_bar=_art_sonota_no_bar(store), hq_scale=_tx_hq),
+                                   _tx_out, target_kb=(_ART_HQ_TARGET_KB if _tx_hq > 1.0 else 800))
+                        result["files"].append(_tx_out)
+                        _art_bm_sl[_tx_fn] = [int(b) for b in _tx_e["台番"]]
+                        _log(f"  ✅ その他の優秀台ピックアップ（台番テキスト）: {len(_tx_e)}台")
                 if _g5_min:
                     _g5_posted = (
                         [_b for _f in {"その他の優秀台ピックアップ.jpg", _man_son_fn_e, _ART_JUG_FN}
@@ -32066,8 +32176,7 @@ def show_auto_article_page() -> None:
             if _g5_min:
                 _g5_now = _dir_image_stamps(output_dir)
                 _g5_auto = _art_g5_targets(
-                    store, result.get("df"), *_g5_in, _g5_off, art_osusume_blocks,
-                    art_sonota_extra_auto, art_jug_extra_auto, _art_exec_manual)
+                    store, result.get("df"), *_g5_in, _g5_off, art_osusume_blocks)
                 if not _art_exec_manual:
                     _g5_auto |= {_f for _f, (_sz, _mt) in _out_manifest_load(output_dir).items()
                                  if _g5_old_imgs.get(_f) == (_mt, _sz)}

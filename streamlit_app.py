@@ -852,11 +852,9 @@ _SLUMP_PANEL_STORES: "frozenset[str]" = frozenset({"BEAM新井薬師", "ラ・�
     "SAP北野"})
 
 
-# YG用（「YG用」から開いた other_slump）の全店舗に共通で効く画像の設定。上3項目の意味は秋葉原の slump_page と同じ
+# YG用（「YG用」から開いた other_slump）の全店舗に共通で効く画像の設定（機種パネル＋表）。3項目の意味は秋葉原の slump_page と同じ
 # （スランプなし／差枚数の列なし／ピンクバーなし）。文章・抽出・集計は変えない。
-# machine_panel=False … 機種パネルは付けない（YG用の画像にはもともとパネルがないため。項目を消すとパネルが付く）。
-_YG_PAGE_OPT: dict = {"result_format": "panel_table", "diff_column": False, "summary_bar": False,
-                      "machine_panel": False}
+_YG_PAGE_OPT: dict = {"result_format": "panel_table", "diff_column": False, "summary_bar": False}
 
 
 # 「その他」（「その他」から開いた other_slump）の全店舗に共通で効く設定（マルハン大山の正式仕様と同じ値）。
@@ -1185,7 +1183,7 @@ _SHINKOIWA_REC_TITLES: "tuple[str, ...]" = (
 def _other_panel_table_on(store: str) -> bool:
     """「その他」の結果ポスト（other_slump）を「パネル＋表」（スランプグラフなし）で作る店舗か。
     「その他」は _OTHER_PAGE_OPT で全店舗 True。スロバース用は False（従来どおり）。
-    YG用経由は _YG_PAGE_OPT で True（パネルは付けない）。"""
+    YG用経由は _YG_PAGE_OPT で全店舗 True。"""
     return _other_page_opt(store, "result_format") == "panel_table"
 
 
@@ -1204,8 +1202,6 @@ def _auto_page_btn_label(store: str) -> str:
 def _slump_panel_on(store: str) -> bool:
     """スランプ付き結果ポストの画像へ機種パネルを付けるか（page × store の AND）。"""
     try:
-        if _other_page_opt(store, "machine_panel") is False:   # YG用：スランプなし・パネルも付けない
-            return False
         return _other_panel_table_on(store) or (
             store in _SLUMP_PANEL_STORES and st.session_state.get("page") in _SLUMP_PANEL_PAGES)
     except Exception:
@@ -8020,7 +8016,7 @@ def _build_article_machine_img(
 def _attach_crown_summary(table_img, machine_name: str, summary_stat: dict | None = None,
                           hq_scale: float = 1.0) -> Image.Image:
     """表画像の下へ王冠付き白サマリー（クラウン＋機種名＋勝率／総差枚／平均）を結合する。
-    記事用 _build_article_machine_img と YG用全台系画像で共用（描画は記事用の王冠版そのもの）。"""
+    記事用 _build_article_machine_img が使う。"""
     _hq = hq_scale if hq_scale and hq_scale > 0 else 1.0
     w = table_img.width
     ImageDraw.Draw(table_img).line(
@@ -8254,9 +8250,8 @@ def _unit_ex_add_pick(cand_df, cand_dr, base_df, exclude_units, machine: str):
 
 
 def _yg_zen_img(grp, title: str, stat: dict) -> Image.Image:
-    """YG用の全台系画像。黒タイトルバー＋表はそのまま、ピンクバーの代わりに
-    記事用の王冠付きサマリー（_attach_crown_summary）を付ける。"""
-    return _attach_crown_summary(_build_machine_img(grp, title, None), title, stat)
+    """YG用の全台系画像。黒タイトルバー＋表だけ（王冠付きの集計は付けない。stat は描かない）。"""
+    return _build_machine_img(grp, title, None)
 
 def run_step1_main(
     df: pd.DataFrame,
@@ -19895,7 +19890,6 @@ def show_auto_page(with_slump: bool = False) -> None:
         _sonota_extra_thrs.append((3000, "その他の優秀台+3,000枚以上.jpg"))
     if with_slump:
         _slump_label = ("かぶぱポストの結果" if _is_kabupa_pg
-                        else "結果ポスト用" if _other_page_opt(store, "machine_panel") is False
                         else "結果ポスト用（パネル＋表）" if _other_panel_table_on(store)
                         else "結果ポスト用" if _slump_image_off(store)
                         else "スランプ付き結果ポスト用")
@@ -26993,8 +26987,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                         _log("⚠️ スランプ: PISION_API_KEY が未設定のためスランプグラフをスキップ")
                     else:
                         _ig_date_exec = st.session_state.get(f"_inagawa_date_{store}", "")
-                        _log(("🖼️ パネル＋表で作成（スランプグラフなし）" if _slump_panel_on(store)
-                              else "🖼️ 表だけで作成（スランプグラフなし）") if _po_exec
+                        _log("🖼️ パネル＋表で作成（スランプグラフなし）" if _po_exec
                              else f"📡 スランプ: pisionデータ取得中（日付={_ig_date_exec}）")
                         try:
                             _ig_hall_id_exec = _other_hall_id(store)

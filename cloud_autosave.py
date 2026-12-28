@@ -952,11 +952,10 @@ class Engine:
             return False
         cur_kb = key_blobs(rel, cur_obj)
         now = self.clock()
-        kept = self.conflicts.get(rel) or {}
         mine = {k: p for (r, k), p in self._protect.items() if r == rel and p.get("guard")}
         if cur_kb == head:
             lost = [k for k, i in pk.items()
-                    if cur_kb.get(k) != i["blob"] and (kept.get(k) or {}).get("blob") != i["blob"]]
+                    if cur_kb.get(k) != i["blob"] and not self._moved_to_conflict(rel, k, i, head)]
             if not lost:
                 return False
             new = [k for k in lost if (rel, k) not in self._protect]
@@ -996,6 +995,12 @@ class Engine:
             "remote_commit": self.remote_head, "reason": reason}
         self._warn(f"{reason}：{rel} / {k}")
 
+    def _moved_to_conflict(self, rel: str, k: str, info: dict, head: "dict | None") -> bool:
+        """保存値を競合へ移し終えたキーか＝main 側がこのキーを変えていて、保存値が競合に保管済み（_heal と同じ判定）。
+        main 側が変えていなければ、競合に同じ値があっても今も有効な保存値なので、保護を省略しない（2026-12-28）。"""
+        c = (self.conflicts.get(rel) or {}).get(k) or {}
+        return head is not None and c.get("blob") == info["blob"] and head.get(k) != info.get("base")
+
     def _guard_lost(self, rel: str, cur_obj: dict, prev, keys: dict, record: bool) -> None:
         """保存済みのキーの値が目録から外れる・変わるとき、その原因が「作業ツリーが main の HEAD に戻った」形なら
         （または HEAD を判定できないなら）保存済みの値を目録に残す（keys へ戻す）。それ以外は従来どおり。"""
@@ -1025,9 +1030,8 @@ class Engine:
             holds = any(cb(k) == i["blob"] for k, i in pk.items()
                         if i.get("blob") is not None and i["blob"] != head.get(k))
             protect = {k: "revert" for k in cand} if (mine or not holds or len(cand) >= 2) else {}
-        # 保存値を既に競合として保管したキーは、今の値で保存してよい（保存値は競合側に残る）
-        kept = self.conflicts.get(rel) or {}
-        protect = {k: v for k, v in protect.items() if (kept.get(k) or {}).get("blob") != pk[k]["blob"]}
+        # main 側が変えたため保存値を競合へ移したキーは、今の値で保存してよい（保存値は競合側に残る）
+        protect = {k: v for k, v in protect.items() if not self._moved_to_conflict(rel, k, pk[k], head)}
         for k in lost:
             if k not in protect:
                 if record and (rel, k) in self._protect:

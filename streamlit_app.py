@@ -596,8 +596,9 @@ STORE_CONFIG: dict[str, dict] = {
     #   ban_list_columns="bonus" … 一覧表の列を 機種名｜台番｜回転数｜BIG｜REG｜AT にする（差枚数の列を外す）
     #   games_min … ②③は平均、④⑤⑥・4F・バラエティは台ごとのゲーム数の下限（_art_g5_min で読む。画面のモード名は _MK_G5_*）
     #   machine_rule=True … ⑥の自動抽出（単品・ジャグラー）に機種別の基準も掛ける。記事用と同じ _art_machine_rule_mask
+    #   auto_preview_btn=False … 「🔍 自動でプレビュー作成」ボタンを出さない（処理は残す。📝は従来どおり）
     "モグ玄・新宿歌舞伎町": {"slump2_page": {"slump_image": False, "ban_list_columns": "bonus", "games_min": 5000,
-                                            "machine_rule": True}},
+                                            "machine_rule": True, "auto_preview_btn": False}},
     "西武新宿":     {},
     "新大久保":     {},
     # auto_page：結果ポスト用（page=auto）だけに効く設定。画像（ban_list_columns）と文章（result_text_format）は独立。
@@ -22031,7 +22032,7 @@ def show_auto_page(with_slump: bool = False) -> None:
                 )
                 _manual_prev_btn = st.button("📝 記入部分のみプレビュー作成", key="manual_only_preview_btn", use_container_width=True)
             elif _other_page_opt(store, "auto_preview_btn") is False:
-                # 「🔍 自動でプレビュー作成」は出さず、📝を横幅いっぱいに出す（モグ玄・新大久保の結果ポスト用だけ）
+                # 「🔍 自動でプレビュー作成」は出さず、📝を横幅いっぱいに出す（モグ玄・新大久保／モグ玄・新宿歌舞伎町の結果ポスト用だけ）
                 _full_prev_btn = False
                 _manual_prev_btn = st.button("📝 記入部分のみプレビュー作成", key="manual_only_preview_btn", use_container_width=True)
             else:

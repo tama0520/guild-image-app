@@ -521,6 +521,18 @@ def h3_retsu(item: dict) -> str:
             f"{_ARROW_R2}平均{fmt_signed(item['avg_diff'])}枚")
 
 
+def h3_sue_plain(name: str) -> str:
+    """末尾H3（成績なし）。`末尾⑦番台の優秀台` → `末尾7番台`、`ジャグラーの末尾⑦番台の優秀台` → `ジャグラーの末尾7番台`。"""
+    return re.sub(r"の(優秀台|プラス台)$", "", name).translate(
+        str.maketrans("⓪①②③④⑤⑥⑦⑧⑨", "0123456789"))
+
+
+def h3_line_plain(item: dict) -> str:
+    """並び・列のH3（成績なし）。`【3台並び】マイジャグVI(1011～1013番台)`。飛び番は従来どおり `+` でつなぐ。"""
+    _r = ban_range_str(item.get("h3_bans") or item.get("bans") or []).replace(_WAVE_BAN, _TILDE_FW)
+    return f"【{item['count']}台並び】{item['machine']}({_r})"
+
+
 def build_title(date_obj, store: str = WP_STORE, simple: bool = False) -> str:
     """`8月8日(土)│エスパス高田馬場│`。後半は人間が編集画面で追記する。
 
@@ -1153,11 +1165,13 @@ def plan_blocks(payload: dict) -> list[dict]:
       h3_zendai_alt : 全台系H3を【全台？】・高配分H3を【ニブイチ系】＋`(総台数中プラス台数+)` にする
       h2_alt        : 高配分／⑤オススメ／その他単品のH2を別文言にする
       no_button     : 記事末尾の案内ボタンを出さない
+      h3_no_diff    : 全台系・高配分・末尾・並び・列のH3に台数割合・平均差枚を出さない（列も【N台並び】にする）
     """
     _h3_alt   = bool(payload.get("h3_zendai_alt"))
     _h3_zen_pre = H3_PREFIX_ZENDAI_ALT if _h3_alt else H3_PREFIX_ZENDAI
     _h3_high_pre = H3_PREFIX_HIGH_ALT if _h3_alt else H3_PREFIX_HIGH
     _h3_cnt   = "total_first" if _h3_alt else "slash"
+    _h3_plain = bool(payload.get("h3_no_diff"))
     _h2_alt   = bool(payload.get("h2_alt"))
     _h2_high  = H2_HIGH_ALT if _h2_alt else H2_HIGH
     _h2_osu   = H2_OSUSUME_ALT if _h2_alt else H2_OSUSUME
@@ -1276,7 +1290,8 @@ def plan_blocks(payload: dict) -> list[dict]:
         for it in zen:
             # 接頭辞のみ付ける。h3_zendai() 本体は変更しない
             # （マイナス平均の非表示・0の +0枚・_ARROW_R2・fmt_signed をそのまま維持）。
-            plan.append({"type": "h3", "text": _h3_zen_pre + h3_zendai(it, _h3_cnt)})
+            plan.append({"type": "h3", "text": _h3_zen_pre + (
+                it["name"] if _h3_plain else h3_zendai(it, _h3_cnt))})
             plan.append({"type": "image",
                          "file": f"{app_safe_fn(it['name'])}.jpg",
                          "label": f"全台系 {it['name']}"})
@@ -1302,7 +1317,8 @@ def plan_blocks(payload: dict) -> list[dict]:
             # 自動・手動どちらも high_ratio_list の name/count/total/all_avg_diff を使う。
             # 接頭辞のみ付ける（ジャグラー個別高配分には付けない）。
             plan.append({"type": "h3",
-                         "text": _h3_high_pre + h3_zendai(h["entry"], _h3_cnt)})
+                         "text": _h3_high_pre + (h["entry"]["name"] if _h3_plain
+                                                 else h3_zendai(h["entry"], _h3_cnt))})
             plan.append({"type": "image", "file": h["file"],
                          "label": ("手動高配分 " if h["manual"] else "自動高配分 ") + h["name"]})
         # Bコメントは **統合後の高配分セクションの最後に1回だけ**
@@ -1333,6 +1349,7 @@ def plan_blocks(payload: dict) -> list[dict]:
                 if re.fullmatch(r"末尾(\d+番台|ゾロ目の台)の優秀台", _sue_nm):
                     _sue_nm = _sue_nm[:-len("の優秀台")]
                 plan.append({"type": "h3", "text": (
+                    h3_sue_plain(_sue_nm) if _h3_plain else
                     h3_sue({"name": _sue_nm, **_sue_st}, _h3_cnt)
                     if _sue_st else _sue_nm)})
             plan.append({"type": "image", "file": fn, "label": f"末尾 {fn}"})
@@ -1364,13 +1381,13 @@ def plan_blocks(payload: dict) -> list[dict]:
         plan.append({"type": "h2", "text": _h2_nami})
         _nami_blk: list[dict] = []
         for it in nami:
-            _nami_blk.append({"type": "h3", "text": h3_narabi(it)})
+            _nami_blk.append({"type": "h3", "text": h3_line_plain(it) if _h3_plain else h3_narabi(it)})
             _nami_blk.append({"type": "image",
                               "file": narabi_file_name(it, dup),
                               "label": f"並び {it['title']}"})
         _retsu_blk: list[dict] = []
         for it in retsu:
-            _retsu_blk.append({"type": "h3", "text": h3_retsu(it)})
+            _retsu_blk.append({"type": "h3", "text": h3_line_plain(it) if _h3_plain else h3_retsu(it)})
             _retsu_blk.append({"type": "image", "file": it["file"],
                                "label": f"列 {it.get('machine', it['file'])}"})
         # payload["retsu_first"] が真の店舗（新宿歌舞伎町の記事用）だけ 列 → 並び。

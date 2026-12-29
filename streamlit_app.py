@@ -587,8 +587,10 @@ STORE_CONFIG: dict[str, dict] = {
     # games_min：②全台系・高配分／③並び／④末尾／⑤オススメ／⑥その他をゲーム数基準で作る（_art_g5_min で読む）。
     # auto_preview_btn=False … 「🔍 自動でプレビュー作成」ボタンを出さない（処理は残す。📝は従来どおり）。
     # machine_rule=True … ⑥の自動抽出は、ゲーム数の下限に加えて機種別の基準も満たす台だけにする（_art_machine_rule_mask）。
+    # no_diff_text=True … 記事コメントの候補①②・ジャグラー画像の下の文章・WordPress の対象H3に、差枚・勝率を書かない。
     "新宿歌舞伎町": {"article_page": {"result_format": "panel_table", "diff_column": False, "summary_bar": False,
-                                      "games_min": 5000, "auto_preview_btn": False, "machine_rule": True}},
+                                      "games_min": 5000, "auto_preview_btn": False, "machine_rule": True,
+                                      "no_diff_text": True}},
     # slump2_page：結果ポスト用（page=auto_slump2）だけに効く設定（_other_page_opt で読む）。2項目は独立。
     #   slump_image=False … スランプ画像を取得も生成もしない（一覧表の画像だけにする）
     #   ban_list_columns="bonus" … 一覧表の列を 機種名｜台番｜回転数｜BIG｜REG｜AT にする（差枚数の列を外す）
@@ -10001,6 +10003,8 @@ def _jug_total_wp_text(df, store: str) -> str:
         return ""
     if _jst is None:
         return ""
+    if _other_page_opt(store, "no_diff_text"):
+        return "ジャグラーシリーズにも高稼働台が多数ありました。"
     _txt = (f"本日のジャグラー全体の結果は総差枚{_jug_signed(_jst[0])}、"
             f"平均差枚{_jug_signed(_jst[1])}！")
     if _jst[2] > 0:
@@ -15766,6 +15770,15 @@ _ART_CMT_CK_LABELS: "dict[str, tuple[str, ...]]" = {
     "D": ("候補① 機種名と出玉", "候補② ニブイチ系と出玉"),
     "E": ("候補① 機種名と出玉", "候補② 全体データ"),
 }
+# no_diff_text のページの表示名（候補の数と保存キーは同じ。候補③は従来の文章のまま）
+_ART_CMT_CK_LABELS_NODIFF: "dict[str, tuple[str, ...]]" = {
+    "A": ("候補① 機種名", "候補② 機種数", "候補③ バランス型"),
+    "B": ("候補① 機種名", "候補② 機種数", "候補③ バランス型"),
+    "S": ("候補① 日付と末尾番号", "候補② 末尾番号"),
+    "C": ("候補① 機種名と箇所", "候補② 箇所", "候補③ 列がある場合"),
+    "D": ("候補① 機種名", "候補② 高稼働台"),
+    "E": ("候補① 仕掛け以外", "候補② 単品"),
+}
 # 常にON固定のカテゴリ（2026-10-05 にオススメ機種も通常のチェック式へ変更し、現在は無し）
 _ART_CMT_CK_FIXED: "frozenset[str]" = frozenset()
 _ART_CMT_CK_OTHER_MIN = 8000        # E候補①に使う台（+8,000枚以上）
@@ -15778,8 +15791,9 @@ def _art_cmt_ck_logical(sec: str, idx: int, store: str) -> str:
     return f"art_comment_ck_{sec}_{idx}_{store}"
 
 
-def _art_ck_series_cands(stats, label: str) -> "list[str | None]":
-    """全台系／ニブイチ系の候補①②③。stats は _cmt_machine_stat() の結果（平均差枚あり）。"""
+def _art_ck_series_cands(stats, label: str, no_diff: bool = False) -> "list[str | None]":
+    """全台系／ニブイチ系の候補①②③。stats は _cmt_machine_stat() の結果（平均差枚あり）。
+    no_diff=True は候補①②を差枚なしの文章にし、対象の機種を省略せず全部並べる（候補③は同じ）。"""
     _ms = sorted([m for m in (stats or []) if m], key=lambda m: -_jk_val(m, m["avg"]))
     if not _ms:
         return [None, None, None]
@@ -15804,16 +15818,32 @@ def _art_ck_series_cands(stats, label: str) -> "list[str | None]":
     # 多台数＝10台以上が1機種でもある／少台数＝全機種が4台以下（既存しきい値）。
     # どちらでもない日（5〜9台だけ等）は候補③を無効にする。
     if any(m["total"] >= _ART_CMT_MANY for m in _ms):
-        _c3 = f"本日は{_n}機種が{label}！多台数に仕掛けがありました。"
+        _c3, _trend = f"本日は{_n}機種が{label}！多台数に仕掛けがありました。", "多台数に仕掛けがありました。"
     elif all(m["total"] <= _ART_CMT_FEW for m in _ms):
-        _c3 = f"本日は{_n}機種が{label}！少台数{label}のラインナップでした。"
+        _c3, _trend = f"本日は{_n}機種が{label}！少台数{label}のラインナップでした。", "少台数に仕掛けがありました。"
     else:
-        _c3 = None
+        _c3, _trend = None, ""
+    if no_diff:
+        _c1 = f"{'、'.join(m['name'] for m in _ms)}の{_n}機種が{label}！{_trend}"
+        _c2 = (f"{_n}機種が全台系！メイン機種を中心に仕掛けを確認！" if label == "全台系"
+               else f"{label}は{_n}機種！様々なコーナーから高稼働機種が出現！")
     return [_c1, _c2, _c3]
 
 
-def _art_ck_narabi_cands(items, retsu_macs) -> "list[str | None]":
-    """並びの候補①②③。items は nami_list 由来（machine / count / avg / plus）。"""
+def _art_ck_join_unique(texts) -> str:
+    """チェック済みの候補を順に改行でつなぐ。前に出た文とまったく同じ文（！／。まで）は2回書かない。"""
+    _seen, _out = set(), []
+    for _t in texts:
+        _ss = [_x for _x in re.split(r"(?<=[！。])", _t) if _x and _x not in _seen]
+        _seen.update(_ss)
+        if _ss:
+            _out.append("".join(_ss))
+    return "\n".join(_out)
+
+
+def _art_ck_narabi_cands(items, retsu_macs, no_diff: bool = False) -> "list[str | None]":
+    """並びの候補①②③。items は nami_list 由来（machine / count / avg / plus）。
+    no_diff=True は候補①だけ、平均差枚の1文を外し、列仕掛けの文章を先頭へ足す（列だけの日は列の文章だけ）。"""
     _boxes = [i for i in (items or []) if (i.get("machine") or "").strip()]
     _n_big = sum(1 for i in _boxes if int(i.get("count") or 0) >= 3)
     _c1 = None
@@ -15824,6 +15854,8 @@ def _art_ck_narabi_cands(items, retsu_macs) -> "list[str | None]":
         _tail = f"{_top['machine'].strip()}は平均差枚{_cmt_exact(_top.get('avg') or 0)}"
         _tail += (f"で{_cmt_n(_top['plus'])}台がプラス！"
                   if _top.get("plus") is not None else "！")
+        if no_diff:
+            _tail = ""
         if len(_macs) == 1:
             _c1 = f"{_macs[0]}に計{_cmt_n(len(_boxes))}か所の並び仕掛けが！{_tail}"
         else:
@@ -15837,6 +15869,8 @@ def _art_ck_narabi_cands(items, retsu_macs) -> "list[str | None]":
         _c3 = f"{'、'.join(_rm)}に列仕掛けが！"
         if _n_big:
             _c3 += f"3台以上並びも{_cmt_n(_n_big)}か所！"
+        if no_diff:
+            _c1 = f"{'、'.join(_rm)}が列仕掛け！{_c1 or ''}"
     return [_c1, _c2, _c3]
 
 
@@ -15971,6 +16005,28 @@ def _art_ck_sue_cands(rows) -> "list[str | None]":
            f"{r['best']['ban']}番台の{r['best']['name']}は{_cmt_unit(r['best']['diff'])}！"
            for r in (rows or []) if r.get("best") and r["best"].get("name")]
     return ["\n".join(_c1) or None, "\n".join(_c2) or None]
+
+
+def _art_ck_cands_nodiff(cands, zen_stats, high_stats, nami_items, retsu_macs,
+                         f_osu, f_oth, sue_rows, excel_name: str) -> "dict[str, list[str | None]]":
+    """no_diff_text のページの全候補。対象の機種・台・画像が無い候補は None（対象データなし）。"""
+    _m = re.match(r"\d{6}(\d{2})", excel_name or "")
+    _to_num = str.maketrans({_v: _k for _k, _v in _ART_CMT_CK_CIRCLE.items()})
+    _sue = list(dict.fromkeys(r["label"].translate(_to_num) for r in (sue_rows or [])))
+    _osu = list(dict.fromkeys(r["name"] for b in ((f_osu or {}).get("blocks") or []) for r in b["rows"]))
+    _oth = bool((f_oth or {}).get("rows"))
+    return {
+        **cands,
+        "A": _art_ck_series_cands(zen_stats, "全台系", no_diff=True),
+        "B": _art_ck_series_cands(high_stats, "ニブイチ系", no_diff=True),
+        # ○の日＝対象日の1の位。末尾番号は④で実際に画像を作った末尾（日付とは別に扱う）。1末尾1文
+        "S": ["\n".join(f"{int(_m.group(1)) % 10}の日は{_l}に注目！今回も高稼働台が多数出現！" for _l in _sue) or None
+              if _m else None,
+              "\n".join(f"{_l}が高稼働！" for _l in _sue) or None],
+        "C": _art_ck_narabi_cands(nami_items, retsu_macs, no_diff=True),
+        "D": [f"{'、'.join(_osu)}の{len(_osu)}機種がオススメ機種！", "オススメ機種にも高稼働台を多数確認！"] if _osu else [None, None],
+        "E": ["仕掛け以外にも高稼働台多数！", "単品も充実！様々なコーナーに高稼働台がありました！"] if _oth else [None, None],
+    }
 
 
 def _art_ck_cands_all(zen_stats, high_stats, nami_items, retsu_macs,
@@ -30709,6 +30765,11 @@ def show_auto_article_page() -> None:
                 _ck_cands = _art_ck_cands_all(_ck_zen, _ck_high, _ck_nami, _ck_retsu,
                                               _f_osu, _f_oth, _f_sum, sue_rows=_ck_sue,
                                               osu_high=_cmt_src.get("osu_high"))
+                _ck_labels = _ART_CMT_CK_LABELS
+                if _other_page_opt(store, "no_diff_text"):
+                    _ck_labels = _ART_CMT_CK_LABELS_NODIFF
+                    _ck_cands = _art_ck_cands_nodiff(_ck_cands, _ck_zen, _ck_high, _ck_nami, _ck_retsu,
+                                                     _f_osu, _f_oth, _ck_sue, _art_excel_w)
                 if _cmt_empty:
                     _ck_cands = {_k: ([None] * len(_v) if _k != "S" else _v)
                                  for _k, _v in _ck_cands.items()}
@@ -30726,7 +30787,7 @@ def show_auto_article_page() -> None:
                     _ck_out: "dict[str, str]" = {}
                     for _sec, _sec_name in _ART_CMT_CK_SECTIONS:
                         _cs = _ck_cands[_sec]
-                        _lb = _ART_CMT_CK_LABELS[_sec]
+                        _lb = _ck_labels[_sec]
                         _use: "list[str]" = []
                         with st.expander(f"📝 {_sec_name}", expanded=True):
                             for _i, _lab in enumerate(_lb, start=1):
@@ -30747,7 +30808,10 @@ def show_auto_article_page() -> None:
                                 if _on:
                                     _use.append(_txt)
                         if _use:
-                            _ck_out[_ART_CMT_WP_KEYS[_sec]] = "\n".join(_use)
+                            _ck_out[_ART_CMT_WP_KEYS[_sec]] = (
+                                _art_ck_join_unique(_use)
+                                if _sec in ("A", "B") and _other_page_opt(store, "no_diff_text")
+                                else "\n".join(_use))
                     st.session_state[f"_art_cmt_ck_out_{store}"] = _ck_out
                     with st.expander("📄 WordPress掲載予定の文章（チェック済みの候補）", expanded=False):
                         for _sec, _sec_name in _ART_CMT_CK_SECTIONS:
@@ -32288,6 +32352,15 @@ def show_auto_article_page() -> None:
                         _art_wp_pl["h3_zendai_alt"]  = True
                         _art_wp_pl["h2_alt"]         = True
                         _art_wp_pl["no_button"]      = True
+                    # 対象H3（全台系・ニブイチ系・末尾・並び・列）を成績なしの見出しにする
+                    if _other_page_opt(store, "no_diff_text"):
+                        _art_wp_pl["h3_no_diff"] = True
+                        # 並びの見出しの台番は当日実在する台だけ（bans は画像名の照合に使うので変えない）
+                        if result.get("df") is not None:
+                            _real_e = {int(_b) for _b in result["df"]["台番"].dropna()}
+                            _art_wp_pl["nami"] = [
+                                {**_x, "h3_bans": [_b for _b in (_x.get("bans") or []) if int(_b) in _real_e]}
+                                for _x in (_art_wp_pl.get("nami") or [])]
                     # 記事上部（見出し／ポスター下文章／Xリンク下文章）。
                     # 空欄ならブロックごと出力されない（wp_client 側で判定）。
                     _art_wp_pl["top_heading"] = st.session_state.get(
@@ -32423,13 +32496,16 @@ def show_auto_article_page() -> None:
                             # 通常の高配分H3と同じ表記（【ニブイチ系】＋h3_zendai・総台数中プラス台数）。
                             # 台数・平均は pipeline 項目の値をそのまま使う（再計算しない）。
                             if (_mt_e is not None and _mt_e[0] == "high" and len(_nms_e) == 1):
+                                if _art_wp_pl.get("h3_no_diff"):
+                                    _b_e["title"] = _wpc0.H3_PREFIX_HIGH_ALT + _nms_e[0]
+                                    continue
                                 try:
                                     _b_e["title"] = (_wpc0.H3_PREFIX_HIGH_ALT + _wpc0.h3_zendai(
                                         {**_mt_e[1], "name": _nms_e[0]}, "total_first"))
                                     continue
                                 except Exception:
                                     pass
-                            if _av_e is not None:
+                            if _av_e is not None and not _art_wp_pl.get("h3_no_diff"):
                                 # 書式は wp_client.fmt_signed と同じ（`+1,200` / `-800`）。
                                 _ttl_e += f"　平均{int(_av_e):+,}枚"
                             _b_e["title"] = _ttl_e

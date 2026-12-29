@@ -597,8 +597,9 @@ STORE_CONFIG: dict[str, dict] = {
     "新大久保":     {},
     # auto_page：結果ポスト用（page=auto）だけに効く設定。画像（ban_list_columns）と文章（result_text_format）は独立。
     # ban_list_low_word：📝の台番一覧画像のタイトルバーの「好成績機種」をこの語にする（画像だけ・文章は result_text_format）。
+    # auto_preview_btn=False … ⑥の「🔍 自動でプレビュー作成」ボタンを出さない（処理は残す。📝は従来どおり）。
     "モグ玄・新大久保": {"auto_page": {"ban_list_columns": "bonus", "result_text_format": "simple_mogu_shinokubo",
-                                "ban_list_low_word": "高稼働機種"}},
+                                "ban_list_low_word": "高稼働機種", "auto_preview_btn": False}},
     "高田馬場":     {},
     # slump_page の意味は下の秋葉原を参照。result_text_format は店舗ごとに固有の値（互いに影響しない）。
     "上野本館":     {"slump_page": {"result_format": "panel_table", "diff_column": False,
@@ -21940,6 +21941,10 @@ def show_auto_page(with_slump: bool = False) -> None:
                     "background:#FF4B4B!important;border-color:#FF4B4B!important;color:#fff!important;}}</style>",
                     unsafe_allow_html=True,
                 )
+                _manual_prev_btn = st.button("📝 記入部分のみプレビュー作成", key="manual_only_preview_btn", use_container_width=True)
+            elif _other_page_opt(store, "auto_preview_btn") is False:
+                # 「🔍 自動でプレビュー作成」は出さず、📝を横幅いっぱいに出す（モグ玄・新大久保の結果ポスト用だけ）
+                _full_prev_btn = False
                 _manual_prev_btn = st.button("📝 記入部分のみプレビュー作成", key="manual_only_preview_btn", use_container_width=True)
             else:
                 _mc1, _mc2 = st.columns(2)

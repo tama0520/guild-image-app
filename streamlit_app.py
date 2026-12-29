@@ -594,7 +594,7 @@ STORE_CONFIG: dict[str, dict] = {
     # slump2_page：結果ポスト用（page=auto_slump2）だけに効く設定（_other_page_opt で読む）。2項目は独立。
     #   slump_image=False … スランプ画像を取得も生成もしない（一覧表の画像だけにする）
     #   ban_list_columns="bonus" … 一覧表の列を 機種名｜台番｜回転数｜BIG｜REG｜AT にする（差枚数の列を外す）
-    #   games_min … ②③は平均、④⑤⑥・4F・バラエティは台ごとのゲーム数の下限（_art_g5_min で読む。画面のモード名は _MK_G5_*）
+    #   games_min … ④⑤⑥・4F・バラエティの台ごとのゲーム数の下限。②③の記入分には掛けない（_art_g5_min で読む。画面のモード名は _MK_G5_*）
     #   machine_rule=True … ⑥の自動抽出（単品・ジャグラー）に機種別の基準も掛ける。記事用と同じ _art_machine_rule_mask
     #   auto_preview_btn=False … 「🔍 自動でプレビュー作成」ボタンを出さない（処理は残す。📝は従来どおり）
     "モグ玄・新宿歌舞伎町": {"slump2_page": {"slump_image": False, "ban_list_columns": "bonus", "games_min": 5000,
@@ -21917,10 +21917,8 @@ def show_auto_page(with_slump: bool = False) -> None:
                 ),
             )
 
-    # ── ②全台系のゲーム数基準（モグ玄・新宿歌舞伎町の結果ポスト用だけ・記事用と同じ _art_g5_filter_inputs）──
-    # 平均が基準未満の②全台系の機種を、ここから下で使うリストから外す（入力欄・保存値はそのまま）。
-    # ②高配分と③並びは平均ゲーム数で外さない（記入したものをそのまま使う）。
-    # 🔍・📝・🔄・⑧・⑧📝・結果テキストは、すべてこのリストを使う。
+    # ── ゲーム数基準（モグ玄・新宿歌舞伎町の結果ポスト用だけ）──
+    # ②全台系・②高配分・③並びに記入したものは、ゲーム数で外さずそのまま使う（"off" は常に空）。
     _mk_g5_rule = ({"min": _mk_g5, "son": sonota_extra_auto, "jug": jug_extra_auto, "off": set(),
                     "rule_cfg": _mk_rule_cfg} if _mk_g5 else None)
     _mk_g5_son = (sonota_extra_auto, _mk_g5, _mk_rule_cfg) if _mk_g5 and sonota_extra_auto != "なし" else None   # 📝の単品の抽出用
@@ -21929,8 +21927,6 @@ def show_auto_page(with_slump: bool = False) -> None:
     if _mk_g5 and uploaded is not None:
         _mk_g5_df = _art_g5_games_df(uploaded.name, uploaded.getvalue(),
                                      os.path.getmtime(NAME_MAP_PATH) if os.path.exists(NAME_MAP_PATH) else 0.0)
-        kojin_zentai_machines, _, _, _mk_g5_off = _art_g5_filter_inputs(_mk_g5_df, _mk_g5, kojin_zentai_machines, [], [])
-        _kz_eff = kojin_zentai_machines
         if _mogu_kabu_son_text(store) and not _ban_text_bans(_mogu_kabu_son_text(store), _mk_g5_df):
             _son_note.warning("⚠️ 台番テキストから、この日のデータにある台番を抽出できませんでした（⑥その他は0台になります）")
         _mk_names = set(_mk_g5_df["機種名"])
@@ -21938,12 +21934,6 @@ def show_auto_page(with_slump: bool = False) -> None:
         if _mk_miss:
             st.warning("⚠️ ②高配分（優秀台）の機種名が、この日のデータに見つかりません（画像と結果テキストに載りません）："
                        + "、".join(_mk_miss))
-        # 同じ機種を高配分にも記入していれば、高配分として扱う（外した機種にしない）
-        _mk_g5_rule["off"] = _mk_g5_off["machines"] - {
-            _resolve_kojin_name(_mk_g5_df, _m.strip())[0] for _m in kojin_yushu_machines if (_m or "").strip()}
-        if _mk_g5_off["text"]:
-            st.info(f"平均{_mk_g5:,}G未満のため②全台系の対象から外します（台は⑥の条件で判定します）："
-                    + "、".join(_mk_g5_off["text"]))
 
     # ── ⑦ プレビュー ────────────────────────────────────────────────
     st.markdown(f"### {_sec_num()} プレビュー")

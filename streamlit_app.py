@@ -584,7 +584,7 @@ DEFAULT_STORE_CONFIG: dict = {
 STORE_CONFIG: dict[str, dict] = {
     # article_page：記事用（page=auto_article）だけに効く画像の設定。3項目の意味は秋葉原の slump_page と同じ
     # （機種パネル＋表・スランプなし／差枚数の列なし／ピンクバーなし）。文章・抽出・集計は変えない。
-    # games_min：②全台系・高配分／③並び／④末尾／⑤オススメ／⑥その他をゲーム数基準で作る（_art_g5_min で読む）。
+    # games_min：④末尾／⑤オススメ／⑥その他の台ごとのゲーム数の下限。②③の記入分には掛けない（_art_g5_min で読む）。
     # auto_preview_btn=False … 「🔍 自動でプレビュー作成」ボタンを出さない（処理は残す。📝は従来どおり）。
     # machine_rule=True … ⑥の自動抽出は、ゲーム数の下限に加えて機種別の基準も満たす台だけにする（_art_machine_rule_mask）。
     # no_diff_text=True … 記事コメントの候補①②・ジャグラー画像の下の文章・WordPress の対象H3に、差枚・勝率を書かない。
@@ -906,7 +906,7 @@ def _other_page_opt(store: str, key: str):
 
 # ── 記事用のゲーム数基準（STORE_CONFIG の article_page の games_min を書いた店舗だけ）────────
 # 判定は必ず丸める前の「ゲーム数」で行う（ゲーム数_rounded は使わない）。欠損は読み込み時に 0 になる
-# ＝台ごとの判定では対象外、②③の平均では 0G の台として台数に含める。
+# ＝台ごとの判定では対象外（②③に記入したものはゲーム数で外さない）。
 _ART_G5_AVG = "平均5,000G以上"          # ④⑤のモード（台ごとに 5,000G以上・差枚は問わない）
 _ART_G5_MODES: "tuple[str, ...]" = ("全台", _ART_G5_AVG)
 _ART_G5_THR: "dict[str, int | None]" = {   # ⑥のモード → 差枚の下限（None＝差枚は問わない）
@@ -983,11 +983,6 @@ def _art_g5_min(store: str) -> int:
     return int(_other_page_opt(store, "games_min") or 0)
 
 
-def _art_g5_mean_ok(rows, games_min: int) -> bool:
-    """rows の平均ゲーム数が基準以上か（丸めない実平均）。0台は False。"""
-    return len(rows) > 0 and "ゲーム数" in rows.columns and float(rows["ゲーム数"].mean()) >= games_min
-
-
 def _art_machine_rule_cfg(store: str) -> "dict | None":
     """⑥の自動抽出で機種別の基準も使うページなら、基準を読むための店舗設定（対象外は None＝ゲーム数だけで判定）。"""
     return get_store_config(store) if _other_page_opt(store, "machine_rule") else None
@@ -1028,43 +1023,13 @@ def _art_return_mask(store: str, rows, diff, son_auto: str, jug_auto: str):
 
 @st.cache_data(max_entries=2, show_spinner=False)
 def _art_g5_games_df(file_name: str, data: bytes, map_mtime: float):
-    """②③の平均ゲーム数用に、台番・機種名・ゲーム数だけを読む（名前の変換は画像生成と同じ）。"""
+    """②⑥の記入内容の照合用に、台番・機種名・ゲーム数だけを読む（名前の変換は画像生成と同じ）。"""
     _raw = _read_csv_raw(data) if file_name.lower().endswith(".csv") else pd.read_excel(io.BytesIO(data))
     _df, _ = normalize_df(_raw)
     _nm, _nn = load_name_map()
     if _nm:
         _df, _ = _apply_map(_df, _nm, _nn)
     return _df[["台番", "機種名", "ゲーム数"]].copy()
-
-
-def _art_g5_filter_inputs(df, games_min: int, zentai: list, yushu: list, ranges: list):
-    """②の入力機種と③の台番範囲から、平均ゲーム数が基準未満のものを外す（入力値・保存値は変えない）。
-    現在はどのページも②全台系だけに使う（②高配分・③は平均ゲーム数で外さないので空で渡す）。
-    ②は _resolve_kojin_name の対象台（・2F／・3F はその階）、③は範囲ごとに実在する台の平均。
-    戻り値: (全台, 優秀台, 範囲, 外した内容)。枠の位置は保ち、外した枠は空文字にする。
-    外した内容 = {"text": 表示文, "machines": 外した機種の元の機種名（自動判定で②へ戻さない）, "ranges": 外した範囲}"""
-    _off: dict = {"text": [], "machines": set(), "ranges": []}
-
-    def _names(_lst):
-        _out = []
-        for _m in _lst:
-            _b, _g = _resolve_kojin_name(df, (_m or "").strip()) if (_m or "").strip() else ("", None)
-            if _g is not None and not _g.empty and not _art_g5_mean_ok(_g, games_min):
-                _off["text"].append(f"② {_m.strip()}（平均{_g['ゲーム数'].mean():,.1f}G）")
-                _off["machines"].add(_b)
-                _m = ""
-            _out.append(_m)
-        return _out
-    _z, _y = _names(zentai), _names(yushu)
-    _r = []
-    for _bans in ranges:
-        _g = df[df["台番"].isin(set(_bans))]
-        if _art_g5_mean_ok(_g, games_min):
-            _r.append(_bans)
-        elif not _g.empty:
-            _off["text"].append(f"③ {min(_bans)}-{max(_bans)}（平均{_g['ゲーム数'].mean():,.1f}G）")
-            _off["ranges"].append(_bans)
-    return _z, _y, _r, _off
 
 
 def _art_g5_yushu(df, yushu: list) -> "tuple[list[str], list[str]]":
@@ -1095,16 +1060,14 @@ def _dir_image_stamps(dir_path: str) -> "dict[str, tuple[int, int]]":
             if _e.is_file() and _e.name.lower().endswith((".jpg", ".jpeg", ".png"))}
 
 
-def _art_g5_targets(store: str, df, zentai: list, yushu: list, ranges: list, off: dict,
+def _art_g5_targets(store: str, df, zentai: list, yushu: list, ranges: list,
                     blocks: list) -> "set[str]":
     """今回の生成対象の画像名（アプリが付ける名前と完全一致のものだけ）。記入した②③④⑤と⑥。
     対象なのに今回作られなかった画像＝今回の条件に合わなくなった画像、の判定に使う。
     ⑥の2枚は「なし」・0台でも対象（作らなかったときに、フォルダに残る古い⑥画像を使わない）。
-    zentai / yushu / ranges は基準で外す前の入力値。"""
+    zentai / yushu / ranges は画面の入力値。"""
     _t = {f"{_make_safe_fn(_m.strip())}.jpg" for _m in zentai if (_m or "").strip()}
     _t |= {f"{_make_safe_fn(_m.strip())}（優秀台）.jpg" for _m in yushu if (_m or "").strip()}
-    for _m in off["machines"]:   # 基準未満の機種は、自動判定で作った画像も含めて対象外
-        _t |= {f"{_make_safe_fn(_m)}{_s}.jpg" for _s in ("", "_高配分", "（優秀台）")}
     for _it in _art_narabi_items(df, ranges):
         _t |= {_it[3], _it[3].replace(":", "：")}
     for _tails, _, _isj in _art_sue_groups(store):
@@ -29231,9 +29194,8 @@ def show_auto_article_page() -> None:
                     st.image(_sz_res["png"], use_container_width=True)
         # 島図を出さない店舗では島図UIを一切描かない（「今後実装予定」も出さない）。
 
-    # ── ② ゲーム数基準（対象店舗だけ）───────────────────────────────
-    # 平均が基準未満の②全台系の機種を、ここから下で使うリストから外す（入力欄・保存値はそのまま）。
-    # ②高配分（優秀台）と③並びは平均ゲーム数で外さない（記入したものをそのまま使う）。
+    # ── ゲーム数基準（対象店舗だけ）─────────────────────────────────
+    # ②全台系・②高配分（優秀台）・③並びに記入したものは、ゲーム数で外さずそのまま使う（"off" は常に空）。
     # プレビュー・🔄・最終実行・📝・結果テキスト・WordPress用データは、すべてこのリストを使う。
     _g5_min = _art_g5_min(store)
     _g5_text = _g5_text if _g5_min else ""
@@ -29245,21 +29207,15 @@ def show_auto_article_page() -> None:
     _g5_son = ((art_sonota_extra_auto, _g5_min, _art_machine_rule_cfg(store))
                if _g5_min and art_sonota_extra_auto != "なし" else None)   # 📝のその他の抽出用
     if _g5_min and uploaded is not None:
-        _g5_in = (kojin_zentai_machines, kojin_yushu_machines, narabi_ranges if narabi_ok else [])   # 外す前の入力
+        _g5_in = (kojin_zentai_machines, kojin_yushu_machines, narabi_ranges if narabi_ok else [])   # 画面の入力のまま
         _g5_df = _art_g5_games_df(uploaded.name, uploaded.getvalue(),
                                   os.path.getmtime(NAME_MAP_PATH) if os.path.exists(NAME_MAP_PATH) else 0.0)
-        kojin_zentai_machines, _, _, _g5_off = _art_g5_filter_inputs(_g5_df, _g5_min, kojin_zentai_machines, [], [])
         kojin_yushu_machines, _g5_miss = _art_g5_yushu(_g5_df, kojin_yushu_machines)
-        # 高配分にも記入してある機種は、高配分として扱う（外した機種にしない）
-        _g5_rule["off"] = _g5_off["machines"] - {_resolve_kojin_name(_g5_df, _m)[0] for _m in kojin_yushu_machines}
         if _g5_miss and kojin_enabled:
             st.warning("⚠️ ②高配分（優秀台）の機種名が、この日のデータに見つかりません（画像と文章に載りません）："
                        + "、".join(_g5_miss))
         if _g5_text and not _ban_text_bans(_g5_text, _g5_df):
             _g5_text_note.warning("⚠️ 台番テキストから、この日のデータにある台番を抽出できませんでした（⑥その他は0台になります）")
-        if _g5_off["text"]:
-            st.info(f"平均{_g5_min:,}G未満のため②全台系の対象から外します（台は⑥の条件で判定します）："
-                    + "、".join(_g5_off["text"]))
 
     # ②高配分に記入した機種（ゲーム数基準の店舗だけ）。自動全台系の画像を重ねて作らない
     _g5_ky = ({_x for _m in kojin_yushu_machines if (_m or "").strip()
@@ -32278,7 +32234,7 @@ def show_auto_article_page() -> None:
             if _g5_min:
                 _g5_now = _dir_image_stamps(output_dir)
                 _g5_auto = _art_g5_targets(
-                    store, result.get("df"), *_g5_in, _g5_off, art_osusume_blocks)
+                    store, result.get("df"), *_g5_in, art_osusume_blocks)
                 if not _art_exec_manual:
                     _g5_auto |= {_f for _f, (_sz, _mt) in _out_manifest_load(output_dir).items()
                                  if _g5_old_imgs.get(_f) == (_mt, _sz)}

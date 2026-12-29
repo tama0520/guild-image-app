@@ -596,7 +596,9 @@ STORE_CONFIG: dict[str, dict] = {
     "西武新宿":     {},
     "新大久保":     {},
     # auto_page：結果ポスト用（page=auto）だけに効く設定。画像（ban_list_columns）と文章（result_text_format）は独立。
-    "モグ玄・新大久保": {"auto_page": {"ban_list_columns": "bonus", "result_text_format": "simple_mogu_shinokubo"}},
+    # ban_list_low_word：📝の台番一覧画像のタイトルバーの「好成績機種」をこの語にする（画像だけ・文章は result_text_format）。
+    "モグ玄・新大久保": {"auto_page": {"ban_list_columns": "bonus", "result_text_format": "simple_mogu_shinokubo",
+                                "ban_list_low_word": "高稼働機種"}},
     "高田馬場":     {},
     # slump_page の意味は下の秋葉原を参照。result_text_format は店舗ごとに固有の値（互いに影響しない）。
     "上野本館":     {"slump_page": {"result_format": "panel_table", "diff_column": False,
@@ -10829,9 +10831,9 @@ def generate_report_text(
                 _hp += [_hp_line(it['name'], avg) for it, avg in _hp_items] + [""]
             if _hp_low_items:
                 # ②下段に記入した機種（⑧・⑧📝で mshino_lower を渡したときだけ）：平均差枚の多い順
-                _hp += ["🟨その他の好成績機種"]
+                _hp += ["🟨その他の高稼働機種" if _hp_names else "🟨その他の好成績機種"]
                 _hp += [_hp_line(it['name'], avg) for it, avg in _hp_low_items] + [""]
-                _hp += ["👆", ""]
+                _hp += ["👆", ""] + (["🧐"] if _hp_names else [])
             if _hp_names:
                 # 【 M/Dの結果📈 】と【 ジャグラー全体の結果 】は出さない。最後の空行も残さない
                 return "\n".join(_hp).rstrip("\n")
@@ -19171,18 +19173,19 @@ def _ban_list_image_manual(store: str, df, excel_name: str, ban_map: dict,
         _low_blocks = _mogu_shino_group(store, _low_blocks)
         _bonus_na_blank(store, _low_blocks)
     _style = {"bonus_cols": _bonus_cols_on(store), **_BAN_LIST_STYLE.get(store, {})}
+    _low_word = _other_page_opt(store, "ban_list_low_word") or "好成績機種"   # モグ玄・新大久保は「高稼働機種」
     if not _low_blocks:
         return draw_ban_list_image(_title, _blocks, [], single_col=True, **_style)
     if not _blocks:
         # 上段（はにぃポスト結果考察）が空で下段だけ：タイトル「M/D 好成績機種」の1ブロック
         #（空の「はにぃポスト結果考察」と2mmの白地は作らない）
-        return draw_ban_list_image((f"{_d.month}/{_d.day} " if _d is not None else "") + "好成績機種",
+        return draw_ban_list_image((f"{_d.month}/{_d.day} " if _d is not None else "") + _low_word,
                                    _low_blocks, [], single_col=True, **_style)
     # 1枚の中に「M/D はにぃポスト結果考察」→ 上段の機種 → 2mmの白地 → 「その他の好成績機種」→ 下段の機種
     #（列幅は両方をそろえる）
     _up_img = draw_ban_list_image(_title, _blocks, [], single_col=True, width_ref=_low_blocks,
                                   **_style)
-    _lo_img = draw_ban_list_image(_MSHINO_LOW_TITLE, _low_blocks, [], single_col=True, width_ref=_blocks,
+    _lo_img = draw_ban_list_image(_MSHINO_LOW_TITLE.replace("好成績機種", _low_word), _low_blocks, [], single_col=True, width_ref=_blocks,
                                   **_style)
     _w = max(_up_img.width, _lo_img.width)
     _out = Image.new("RGB", (_w, _up_img.height + _MSHINO_GAP_PX + _lo_img.height), "white")

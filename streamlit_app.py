@@ -586,8 +586,9 @@ STORE_CONFIG: dict[str, dict] = {
     # （機種パネル＋表・スランプなし／差枚数の列なし／ピンクバーなし）。文章・抽出・集計は変えない。
     # games_min：②全台系・高配分／③並び／④末尾／⑤オススメ／⑥その他をゲーム数基準で作る（_art_g5_min で読む）。
     # auto_preview_btn=False … 「🔍 自動でプレビュー作成」ボタンを出さない（処理は残す。📝は従来どおり）。
+    # machine_rule=True … ⑥の自動抽出は、ゲーム数の下限に加えて機種別の基準も満たす台だけにする（_art_machine_rule_mask）。
     "新宿歌舞伎町": {"article_page": {"result_format": "panel_table", "diff_column": False, "summary_bar": False,
-                                      "games_min": 5000, "auto_preview_btn": False}},
+                                      "games_min": 5000, "auto_preview_btn": False, "machine_rule": True}},
     # slump2_page：結果ポスト用（page=auto_slump2）だけに効く設定（_other_page_opt で読む）。2項目は独立。
     #   slump_image=False … スランプ画像を取得も生成もしない（一覧表の画像だけにする）
     #   ban_list_columns="bonus" … 一覧表の列を 機種名｜台番｜回転数｜BIG｜REG｜AT にする（差枚数の列を外す）
@@ -982,11 +983,30 @@ def _art_g5_mean_ok(rows, games_min: int) -> bool:
     return len(rows) > 0 and "ゲーム数" in rows.columns and float(rows["ゲーム数"].mean()) >= games_min
 
 
-def _art_g5_mask(rows, diff, auto: str, games_min: int):
-    """⑥の選択値に合う台（台ごとの判定）。「なし」は全台 False。"""
+def _art_machine_rule_cfg(store: str) -> "dict | None":
+    """⑥の自動抽出で機種別の基準も使うページなら、基準を読むための店舗設定（対象外は None＝ゲーム数だけで判定）。"""
+    return get_store_config(store) if _other_page_opt(store, "machine_rule") else None
+
+
+def _art_machine_rule_mask(rows, cfg: dict):
+    """機種別の基準を満たす台（差枚は見ない）。ジャグラー・prob_jobs＝合算確率が基準値と同じかそれより良い（丸めない値）、
+    rb_threshold_machines＝REG が rb_min 回以上、どちらにも無い機種＝基準なしで True。
+    基準のある機種で BB・REG・ゲーム数が取れない台は、基準なしの扱いにせず False。"""
+    _thr = rows["機種名"].map({_j[0]: _j[1] for _j in [*cfg["juggler_jobs"], *cfg["prob_jobs"]]}).astype(float)
+    _hit = rows["BB"] + rows["RB"]
+    _isr = rows["機種名"].isin(cfg["rb_threshold_machines"])
+    return ((rows["ゲーム数"] / _hit.where(_hit > 0) <= _thr)
+            | (_isr & (rows["RB"] >= cfg["rb_min"])) | (_thr.isna() & ~_isr))
+
+
+def _art_g5_mask(rows, diff, auto: str, games_min: int, rule_cfg: "dict | None" = None):
+    """⑥の選択値に合う台（台ごとの判定）。「なし」は全台 False。
+    rule_cfg を渡したときだけ機種別の基準も掛ける（新宿歌舞伎町の記事用だけ。渡さなければ従来どおり）。"""
     if auto not in _ART_G5_THR:
         return pd.Series(False, index=rows.index)
     _m, _thr = rows["ゲーム数"] >= games_min, _ART_G5_THR[auto]
+    if rule_cfg:
+        _m = _m & _art_machine_rule_mask(rows, rule_cfg)
     return _m if _thr is None else _m & (_jd(diff) >= _thr)
 
 
@@ -996,8 +1016,9 @@ def _art_return_mask(store: str, rows, diff, son_auto: str, jug_auto: str):
     if not _gm:
         return diff >= 1000
     _isj = rows["機種名"].isin(set(get_store_config(store)["juggler_series"]))
-    return ((_art_g5_mask(rows, diff, jug_auto, _gm) & _isj)
-            | (_art_g5_mask(rows, diff, son_auto, _gm) & ~_isj))
+    _rc = _art_machine_rule_cfg(store)
+    return ((_art_g5_mask(rows, diff, jug_auto, _gm, _rc) & _isj)
+            | (_art_g5_mask(rows, diff, son_auto, _gm, _rc) & ~_isj))
 
 
 @st.cache_data(max_entries=2, show_spinner=False)
@@ -8568,7 +8589,8 @@ def run_step2_juggler(
         dr_f_ex     = dr_m_ex[mask_ex].reset_index(drop=True)
         if games_rule:
             _dr_g5      = diff_raw.loc[all_for_m.index]
-            _mask_g5    = _art_g5_mask(all_for_m, _dr_g5, games_rule["jug"], games_rule["min"])
+            _mask_g5    = _art_g5_mask(all_for_m, _dr_g5, games_rule["jug"], games_rule["min"],
+                                       games_rule.get("rule_cfg"))
             filtered_ex = all_for_m[_mask_g5].copy().reset_index(drop=True)
             dr_f_ex     = _dr_g5[_mask_g5].reset_index(drop=True)
         # +1000枚以上の台を excellent_list 用に収集（並び除外・個別・オススメ機種は除外）
@@ -8876,7 +8898,7 @@ def run_step3_other(
             # 作らない機種・1台設置は高配分にせず、⑥の条件に合う台だけを「その他の優秀台」へ回す
             if machine in zen_made_machines:
                 continue
-            _mask_g5 = _art_g5_mask(grp_ex, dr_ex, games_rule["son"], games_rule["min"])
+            _mask_g5 = _art_g5_mask(grp_ex, dr_ex, games_rule["son"], games_rule["min"], games_rule.get("rule_cfg"))
             if (machine in manual_exclude or total == 1
                     or (machine in games_rule["off"] and machine not in meta_only_machines)):
                 if (machine not in recommended_machines and machine not in sonota_exclude
@@ -12082,7 +12104,7 @@ def _manual_sonota_auto_extract(df, diff, thr, exc_mac, exc_ban,
     """差枚>=thr かつ 機種名∉exc_mac かつ 台番∉exc_ban の台を台番順で返す。
     exc_series: 機種名で丸ごと除外する集合（📝モードで cfg["juggler_series"] を渡し、
     ジャグラーシリーズを「その他の優秀台」へ入れないために使う）。既定 空＝従来動作。
-    g5: (⑥の選択値, ゲーム数の下限)。渡したときは thr の代わりに _art_g5_mask で選ぶ（記事用のゲーム数基準）。"""
+    g5: (⑥の選択値, ゲーム数の下限[, 機種別の基準])。渡したときは thr の代わりに _art_g5_mask で選ぶ（記事用のゲーム数基準）。"""
     _mask = ((~df["機種名"].isin(exc_mac)) &
              (_art_g5_mask(df, diff, *g5).values if g5 else _jd(diff).values >= thr) &
              (~df["台番"].apply(lambda b: int(b) in exc_ban)))
@@ -12201,7 +12223,8 @@ def _sonota_auto_mem_field(store: str) -> "str | None":
 
 
 def _manual_juggler_auto_extract(df, diff, mode: str, cfg: dict,
-                                 exc_ban: set | frozenset = frozenset(), games_min: int = 0):
+                                 exc_ban: set | frozenset = frozenset(), games_min: int = 0,
+                                 rule_cfg: "dict | None" = None):
     """📝モードの「ジャグラーシリーズ優秀台」対象台を台番順で返す。
 
     対象機種は cfg["juggler_series"]（機種名のハードコードはしない）。
@@ -12211,7 +12234,7 @@ def _manual_juggler_auto_extract(df, diff, mode: str, cfg: dict,
     exc_ban: 除外する台番集合（②個別画像の実掲載台・並び・列・末尾など）。
     **機種名単位では除外しない**（②に同じジャグラー機種があっても、②へ載っていない
     優秀台は統合画像へ残す）。
-    games_min: 記事用のゲーム数基準（>0 のとき mode を _art_g5_mask で判定する）。"""
+    games_min: 記事用のゲーム数基準（>0 のとき mode を _art_g5_mask で判定する。rule_cfg も同じ関数へ渡す）。"""
     _empty = df.iloc[0:0].copy() if df is not None else None
     if df is None or df.empty or (mode not in _JUG_AUTO_OPTS and mode not in _SONOTA_AUTO_THR
                                   and not (games_min and mode in _ART_G5_THR)) or mode == "なし":
@@ -12223,7 +12246,7 @@ def _manual_juggler_auto_extract(df, diff, mode: str, cfg: dict,
     for _m, _grp in df[df["機種名"].isin(_series)].groupby("機種名", sort=False):
         _dr = diff.loc[_grp.index]
         if games_min:
-            _sel = _grp[_art_g5_mask(_grp, _dr, mode, games_min).values]
+            _sel = _grp[_art_g5_mask(_grp, _dr, mode, games_min, rule_cfg).values]
         elif mode == "優秀台":
             _sel = _kojin_yushu_filter(str(_m), _grp, _dr, cfg)
         else:
@@ -14401,8 +14424,9 @@ def _on_art_kb_thr(mem_key: str, logical_key: str, opt: str, opts: list,
 
 
 def _art_kb_thr_row(title: str, mem_key: str, logical_key: str, opts: list,
-                    field, label: str, store: str) -> None:
-    """⑥「その他」の1行：太字の見出し＋その横に閾値のチェック欄（_mk_thr_row と同じ並び）。"""
+                    field, label: str, store: str, names: "dict | None" = None) -> None:
+    """⑥「その他」の1行：太字の見出し＋その横に閾値のチェック欄（_mk_thr_row と同じ並び）。
+    names＝選択値 → 画面の表示名（保存値・キーは選択値のまま）。"""
     _cur = st.session_state.get(mem_key, "なし")
     _ch = [_o for _o in opts if _o != "なし"]
     _cols = st.columns([1.6] + [1] * len(_ch))
@@ -14411,7 +14435,7 @@ def _art_kb_thr_row(title: str, mem_key: str, logical_key: str, opts: list,
     for _c, _o in zip(_cols[1:], _ch):
         st.session_state[f"{mem_key}__ck_{_o}"] = (_cur == _o)
         with _c:
-            st.checkbox(_o, key=f"{mem_key}__ck_{_o}", on_change=_on_art_kb_thr,
+            st.checkbox((names or {}).get(_o, _o), key=f"{mem_key}__ck_{_o}", on_change=_on_art_kb_thr,
                         args=(mem_key, logical_key, _o, opts, field, label, store))
 
 
@@ -29065,11 +29089,13 @@ def show_auto_article_page() -> None:
         _art_kb_thr_row("単品ピックアップ", f"art_sonota_extra_auto_mem_{store}",
                         f"art_sonota_extra_auto_{store}",
                         (_MK_G5_OPTS if _art_g5_store(store) else _SONOTA_AUTO_OPTS),
-                        _sonota_auto_mem_field(store), "その他の優秀台 抽出閾値", store)
+                        _sonota_auto_mem_field(store), "その他の優秀台 抽出閾値", store,
+                        {_MK_G5_ON: "5,000G以上（機種別条件あり）"} if _art_machine_rule_cfg(store) else None)
         _art_kb_thr_row("ジャグラーの優秀台", f"art_jug_extra_auto_mem_{store}",
                         f"art_jug_extra_auto_{store}",
                         (_MK_G5_OPTS if _art_g5_store(store) else _MOGU_JUG_AUTO_OPTS),
-                        _jug_auto_mem_field(store), "ジャグラー抽出条件", store)
+                        _jug_auto_mem_field(store), "ジャグラー抽出条件", store,
+                        {_MK_G5_ON: "5,000G以上＋合算確率基準クリア"} if _art_machine_rule_cfg(store) else None)
         st.markdown("**バラエティの優秀台**")
         art_variety_ranges_text = _art_txt("台番テキスト（台番を含むテキストをそのまま貼り付け）",
                                            _art_kb_variety_key(store), area=True, height=80) or ""
@@ -29155,9 +29181,10 @@ def show_auto_article_page() -> None:
     _g5_text = _g5_text if _g5_min else ""
     if _g5_text:   # 台番テキストが最優先：⑥の自動抽出は行わない（チェックの保存値は変えない）
         art_sonota_extra_auto = art_jug_extra_auto = "なし"
-    _g5_rule = ({"min": _g5_min, "son": art_sonota_extra_auto, "jug": art_jug_extra_auto, "off": set()}
+    _g5_rule = ({"min": _g5_min, "son": art_sonota_extra_auto, "jug": art_jug_extra_auto, "off": set(),
+                 "rule_cfg": _art_machine_rule_cfg(store)}
                 if _g5_min else None)
-    _g5_son = ((art_sonota_extra_auto, _g5_min)
+    _g5_son = ((art_sonota_extra_auto, _g5_min, _art_machine_rule_cfg(store))
                if _g5_min and art_sonota_extra_auto != "なし" else None)   # 📝のその他の抽出用
     if _g5_min and uploaded is not None:
         _g5_in = (kojin_zentai_machines, kojin_yushu_machines, narabi_ranges if narabi_ok else [])   # 外す前の入力
@@ -29571,7 +29598,8 @@ def show_auto_article_page() -> None:
                                     for _sb_ja in _art_sue_ban.values():
                                         _art_jg_exc |= {int(b) for b in (_sb_ja or [])}
                                 _art_jg_df = _manual_juggler_auto_extract(
-                                    _apdf, _apdi, art_jug_extra_auto, _art_jg_cfg, _art_jg_exc, games_min=_g5_min)
+                                    _apdf, _apdi, art_jug_extra_auto, _art_jg_cfg, _art_jg_exc, games_min=_g5_min,
+                                    rule_cfg=_art_machine_rule_cfg(store))
                                 if _art_jg_df is not None and not _art_jg_df.empty:
                                     _art_pil.append(("ジャグラーシリーズ優秀台.jpg", _build_machine_img_no_bar(
                                         _art_jg_df,
@@ -31375,7 +31403,7 @@ def show_auto_article_page() -> None:
                                 _jg_exc_m |= {int(b) for b in (_sb_jm or [])}
                         _jg_df_m = _manual_juggler_auto_extract(
                             _mdf_e, _mdi_e, art_jug_extra_auto, get_store_config(store), _jg_exc_m,
-                            games_min=_g5_min)
+                            games_min=_g5_min, rule_cfg=_art_machine_rule_cfg(store))
                         if _jg_df_m is not None and not _jg_df_m.empty:
                             _jg_fn_m = "ジャグラーシリーズ優秀台.jpg"
                             _jg_out_m = os.path.join(output_dir, _jg_fn_m)

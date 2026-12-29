@@ -595,7 +595,9 @@ STORE_CONFIG: dict[str, dict] = {
     #   slump_image=False … スランプ画像を取得も生成もしない（一覧表の画像だけにする）
     #   ban_list_columns="bonus" … 一覧表の列を 機種名｜台番｜回転数｜BIG｜REG｜AT にする（差枚数の列を外す）
     #   games_min … ②③は平均、④⑤⑥・4F・バラエティは台ごとのゲーム数の下限（_art_g5_min で読む。画面のモード名は _MK_G5_*）
-    "モグ玄・新宿歌舞伎町": {"slump2_page": {"slump_image": False, "ban_list_columns": "bonus", "games_min": 5000}},
+    #   machine_rule=True … ⑥の自動抽出（単品・ジャグラー）に機種別の基準も掛ける。記事用と同じ _art_machine_rule_mask
+    "モグ玄・新宿歌舞伎町": {"slump2_page": {"slump_image": False, "ban_list_columns": "bonus", "games_min": 5000,
+                                            "machine_rule": True}},
     "西武新宿":     {},
     "新大久保":     {},
     # auto_page：結果ポスト用（page=auto）だけに効く設定。画像（ban_list_columns）と文章（result_text_format）は独立。
@@ -1003,7 +1005,7 @@ def _art_machine_rule_mask(rows, cfg: dict):
 
 def _art_g5_mask(rows, diff, auto: str, games_min: int, rule_cfg: "dict | None" = None):
     """⑥の選択値に合う台（台ごとの判定）。「なし」は全台 False。
-    rule_cfg を渡したときだけ機種別の基準も掛ける（新宿歌舞伎町の記事用だけ。渡さなければ従来どおり）。"""
+    rule_cfg を渡したときだけ機種別の基準も掛ける（machine_rule を書いたページの⑥だけ。渡さなければ従来どおり）。"""
     if auto not in _ART_G5_THR:
         return pd.Series(False, index=rows.index)
     _m, _thr = rows["ゲーム数"] >= games_min, _ART_G5_THR[auto]
@@ -20126,8 +20128,10 @@ def _mk_thr_set(widget_key: str, opt: str, opts: list, field, label: str, store:
         _save_auto_inputs(store, xl)
 
 
-def _mk_thr_row(title: str, widget_key: str, opts: list, field, label: str, store: str, xl) -> None:
-    """⑥「その他」の1行：太字の見出し＋その横に閾値のチェック欄（「なし」以外の選択肢）。"""
+def _mk_thr_row(title: str, widget_key: str, opts: list, field, label: str, store: str, xl,
+                names: "dict | None" = None) -> None:
+    """⑥「その他」の1行：太字の見出し＋その横に閾値のチェック欄（「なし」以外の選択肢）。
+    names＝選択値 → 画面の表示名（保存値・キーは選択値のまま）。"""
     _cur = st.session_state.get(widget_key, "なし")
     _ch = [_o for _o in opts if _o != "なし"]
     _cols = st.columns([1.6] + [1] * len(_ch))
@@ -20136,7 +20140,7 @@ def _mk_thr_row(title: str, widget_key: str, opts: list, field, label: str, stor
     for _c, _o in zip(_cols[1:], _ch):
         st.session_state[f"{widget_key}__ck_{_o}"] = (_cur == _o)
         with _c:
-            st.checkbox(_o, key=f"{widget_key}__ck_{_o}", on_change=_mk_thr_set,
+            st.checkbox((names or {}).get(_o, _o), key=f"{widget_key}__ck_{_o}", on_change=_mk_thr_set,
                         args=(widget_key, _o, opts, field, label, store, xl))
 
 
@@ -20186,6 +20190,7 @@ def show_auto_page(with_slump: bool = False) -> None:
     # モグ玄・新宿歌舞伎町のスランプ付き結果ポスト用だけ：②④⑤⑥の入力欄を整理する（バラエティは⑥の中）
     _mk_ui = with_slump and _mogu_kabu_slump_on()
     _mk_g5 = _art_g5_min(store) if _mk_ui else 0   # モグ玄・新宿歌舞伎町の結果ポスト用だけ：ゲーム数の下限（ほかは 0）
+    _mk_rule_cfg = _art_machine_rule_cfg(store) if _mk_ui else None   # 同上：⑥の自動抽出に掛ける機種別の基準（ほかは None）
     if _mk_ui:
         _variety_ui = True
     # モグ玄・新大久保の結果ポスト用だけ：②を「はにぃポスト結果考察」「その他の好成績機種」の2ブロックにし、
@@ -21860,9 +21865,11 @@ def show_auto_page(with_slump: bool = False) -> None:
                          on_change=_save_auto_inputs, args=(store, _auto_xl))
             _son_note = st.empty()
         _mk_thr_row("単品ピックアップ", f"sonota_extra_auto_{_kojin_ns(store)}", (_MK_G5_OPTS if _mk_ui else _SONOTA_AUTO_OPTS),
-                    _sonota_auto_mem_field(store), "その他の優秀台 抽出閾値", store, _auto_xl)
+                    _sonota_auto_mem_field(store), "その他の優秀台 抽出閾値", store, _auto_xl,
+                    {_MK_G5_ON: "5,000G以上（機種別条件あり）"} if _mk_rule_cfg else None)
         _mk_thr_row("ジャグラーの優秀台", f"jug_extra_auto_{_kojin_ns(store)}", (_MK_G5_OPTS if _mk_ui else _MOGU_JUG_AUTO_OPTS),
-                    _jug_auto_mem_field(store), "ジャグラー抽出条件", store, _auto_xl)
+                    _jug_auto_mem_field(store), "ジャグラー抽出条件", store, _auto_xl,
+                    {_MK_G5_ON: "5,000G以上＋合算確率基準クリア"} if _mk_rule_cfg else None)
         if _mk_ui:
             # 4Fの優秀台（モグ玄・新宿歌舞伎町のスランプ付きだけ）：台番テキスト。5,000G以上の台だけを
             # 台番一覧・スランプ一覧（バラエティと同じ追加ブロック）と結果テキストへ出す。空欄なら出さない
@@ -21913,8 +21920,9 @@ def show_auto_page(with_slump: bool = False) -> None:
     # 平均が基準未満の②全台系の機種を、ここから下で使うリストから外す（入力欄・保存値はそのまま）。
     # ②高配分と③並びは平均ゲーム数で外さない（記入したものをそのまま使う）。
     # 🔍・📝・🔄・⑧・⑧📝・結果テキストは、すべてこのリストを使う。
-    _mk_g5_rule = ({"min": _mk_g5, "son": sonota_extra_auto, "jug": jug_extra_auto, "off": set()} if _mk_g5 else None)
-    _mk_g5_son = (sonota_extra_auto, _mk_g5) if _mk_g5 and sonota_extra_auto != "なし" else None   # 📝の単品の抽出用
+    _mk_g5_rule = ({"min": _mk_g5, "son": sonota_extra_auto, "jug": jug_extra_auto, "off": set(),
+                    "rule_cfg": _mk_rule_cfg} if _mk_g5 else None)
+    _mk_g5_son = (sonota_extra_auto, _mk_g5, _mk_rule_cfg) if _mk_g5 and sonota_extra_auto != "なし" else None   # 📝の単品の抽出用
     if _mk_ui:   # ②高配分に同じ機種名が2回記入されていても1回だけ使う（画像・結果テキストの重複を防ぐ）
         kojin_yushu_machines = list(dict.fromkeys(_m.strip() for _m in kojin_yushu_machines if (_m or "").strip()))
     if _mk_g5 and uploaded is not None:
@@ -23138,7 +23146,8 @@ def show_auto_page(with_slump: bool = False) -> None:
                                     # 🎯で除外した台は他カテゴリへ流さない（掲載台を減らす操作のみ）
                                     _jg_exc_m |= _manual_unit_hold
                                 _jg_df_m = _manual_juggler_auto_extract(
-                                    _df_m, _diff_m, jug_extra_auto, _jg_cfg_m, _jg_exc_m, games_min=_mk_g5)
+                                    _df_m, _diff_m, jug_extra_auto, _jg_cfg_m, _jg_exc_m, games_min=_mk_g5,
+                                    rule_cfg=_mk_rule_cfg)
                                 if _manual_jug_route_on(store, with_slump):
                                     # 5台以下 → その他へ／統合画像OFF → +1,000枚以上をその他へ（通常経路と同じ）
                                     _jg_df_m, _jg_mv_m = _manual_jug_route(
@@ -25028,7 +25037,8 @@ def show_auto_page(with_slump: bool = False) -> None:
                                 _jg_exc_pe |= _manual_unit_hold_e
                             _jg_keep_e, _jg_mv_e = _manual_jug_route(
                                 _manual_juggler_auto_extract(
-                                    _df_exec_m, _diff_exec_m, jug_extra_auto, _jg_cfg_pe, _jg_exc_pe, games_min=_mk_g5),
+                                    _df_exec_m, _diff_exec_m, jug_extra_auto, _jg_cfg_pe, _jg_exc_pe, games_min=_mk_g5,
+                                    rule_cfg=_mk_rule_cfg),
                                 not _pv_is_on(store, uploaded.name, "ジャグラーシリーズ優秀台.jpg"))
                             if _jg_mv_e is not None and not _jg_mv_e.empty:
                                 _se_df_e = _manual_sonota_merge(
@@ -25088,7 +25098,8 @@ def show_auto_page(with_slump: bool = False) -> None:
                                 # 🎯で除外した台は他カテゴリへ流さない（📝プレビューと同じ）
                                 _jg_exc_e |= _manual_unit_hold_e
                             _jg_df_e = _manual_juggler_auto_extract(
-                                _df_exec_m, _diff_exec_m, jug_extra_auto, _jg_cfg_e, _jg_exc_e, games_min=_mk_g5)
+                                _df_exec_m, _diff_exec_m, jug_extra_auto, _jg_cfg_e, _jg_exc_e, games_min=_mk_g5,
+                                rule_cfg=_mk_rule_cfg)
                             if _jg_keep_e is not None and (_jg_keep_e.empty or not _pv_is_on(
                                     store, uploaded.name, "ジャグラーシリーズ優秀台.jpg")):
                                 # 5台以下でその他へ回した／統合画像OFF → 統合画像は保存しない

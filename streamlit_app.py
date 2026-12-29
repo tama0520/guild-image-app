@@ -38886,7 +38886,7 @@ def _mogu_kabu_lists(store: str, d, df, zen, high, nami, sue_map: dict, rec_map:
                 ((_pos[_k], _i, _a) for _i, (_k, _a) in enumerate(zip(_ks, _b["atoms"]))),
                 key=lambda _t: (_t[0], _t[1]))]
     # ブロックの順：優秀機種→高配分→優秀列→並び→末尾→ジャグラーの末尾→⑤→ジャグラー→4Fの優秀台→バラエティ→その他の追加→単品。
-    # 見出しは高配分・末尾・ジャグラーの末尾・⑤・ジャグラー・バラエティに「(優秀台)」を付ける（台番一覧・スランプ一覧で共通）
+    # 見出しは末尾・ジャグラーの末尾・⑤・ジャグラー・バラエティに「(優秀台)」を付ける（高配分は付けない。台番一覧・スランプ一覧で共通）
     def _mk_rank(_b) -> int:
         _k, _t = _b["kind"], str(_b["title"])
         if _k == "sue":
@@ -38907,7 +38907,7 @@ def _mogu_kabu_lists(store: str, d, df, zen, high, nami, sue_map: dict, rec_map:
                                    and not str(_b["title"]).startswith("ジャグラー")):
             _b["sheet_all"] = True
     for _b in blocks:
-        if _mk_rank(_b) in (1, 4, 5, 6, 7, 8) and "優秀台" not in str(_b["title"]):
+        if _mk_rank(_b) in (4, 5, 6, 7, 8) and "優秀台" not in str(_b["title"]):
             if _b["kind"] == "sue" and _b["title"] not in _sue_y:
                 continue
             _b["title"] = f"{_b['title']}(優秀台)"

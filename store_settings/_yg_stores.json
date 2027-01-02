@@ -99,6 +99,15 @@
       "panel": false,
       "side": true,
       "image_types": ["全台データ画像", "高配分データ画像", "末尾画像", "その他の優秀台画像"]
+    },
+    "エスパス溝の口本館": {
+      "display_name": "エスパス溝の口本館",
+      "pision_hall_id": "535",
+      "slotterguild": false,
+      "realtime": false,
+      "panel": false,
+      "side": true,
+      "image_types": ["全台データ画像", "高配分データ画像", "末尾画像", "その他の優秀台画像"]
     }
   }
 }
